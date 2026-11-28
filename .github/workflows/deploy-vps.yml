@@ -1,0 +1,71 @@
+name: Deploy to VPS
+
+# Copies index.html to deauto.in/image-to-excel on the VPS.
+# Needs these repository secrets:
+#   VPS_HOST     - VPS IP (147.93.111.187)
+#   VPS_USER     - SSH user (for example root)
+#   VPS_SSH_KEY  - private SSH key that can log in as VPS_USER
+# Optional repository variable:
+#   DEPLOY_ROOT  - deauto.in web root (the folder that holds home/ and assets/).
+#                  If empty, the job searches the server and uses the single match.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_root:
+        description: "deauto.in web root (folder with home/ and assets/). Leave empty to auto-detect."
+        required: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Find web root
+        id: root
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          INPUT_ROOT: ${{ inputs.deploy_root }}
+          VAR_ROOT: ${{ vars.DEPLOY_ROOT }}
+        run: |
+          ROOT="${INPUT_ROOT:-$VAR_ROOT}"
+          if [ -z "$ROOT" ]; then
+            echo "No DEPLOY_ROOT set. Searching the VPS for the deauto.in folder that has home/ and assets/ ..."
+            CANDIDATES=$(ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" \
+              'for d in $(find / -xdev -maxdepth 7 -type d -name home -path "*deauto*" 2>/dev/null); do p=$(dirname "$d"); [ -d "$p/assets" ] && echo "$p"; done | sort -u')
+            echo "Candidates:"; echo "$CANDIDATES"
+            COUNT=$(printf '%s\n' "$CANDIDATES" | grep -c . || true)
+            if [ "$COUNT" != "1" ]; then
+              echo "::error::Found $COUNT candidate folders. Set the DEPLOY_ROOT variable to the right one and re-run."
+              exit 1
+            fi
+            ROOT="$CANDIDATES"
+          fi
+          echo "Deploying under: $ROOT"
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload index.html
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          ROOT: ${{ steps.root.outputs.root }}
+        run: |
+          OWNER=$(ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" "stat -c '%U:%G' '$ROOT/home'")
+          ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" "mkdir -p '$ROOT/image-to-excel'"
+          scp -i ~/.ssh/id_deploy index.html "$VPS_USER@$VPS_HOST:$ROOT/image-to-excel/index.html"
+          ssh -i ~/.ssh/id_deploy "$VPS_USER@$VPS_HOST" "chown -R '$OWNER' '$ROOT/image-to-excel' 2>/dev/null || true; chmod 755 '$ROOT/image-to-excel'; chmod 644 '$ROOT/image-to-excel/index.html'"
+          echo "Done: https://deauto.in/image-to-excel/"
