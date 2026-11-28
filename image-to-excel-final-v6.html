@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image to Excel</title>
+<style>
+  :root { --accent:#1f7a4d; --bg:#f5f7f6; --line:#d9e0dc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif; background:var(--bg); color:#1d2420; }
+  header { background:var(--accent); color:#fff; padding:18px 28px; }
+  header h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; opacity:.85; font-size:14px; }
+  main { max-width:min(1500px, 96vw); margin:24px auto; padding:0 20px 60px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:20px; }
+  #drop { border:2px dashed #9fb5aa; border-radius:10px; padding:34px; text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { background:#e8f3ed; border-color:var(--accent); }
+  #drop strong { color:var(--accent); }
+  #fileInput { display:none; }
+  .files { display:flex; flex-wrap:wrap; gap:12px; margin-top:16px; }
+  .file { width:170px; border:1px solid var(--line); border-radius:8px; padding:8px; font-size:12px; position:relative; background:#fafcfb; }
+  .file img { width:100%; height:110px; object-fit:contain; background:#eee; border-radius:4px; }
+  .file .name { margin:6px 0 4px; word-break:break-all; }
+  .file select { width:100%; font-size:12px; }
+  .file .x { position:absolute; top:4px; right:6px; border:none; background:#fff; border-radius:50%; cursor:pointer; font-size:14px; width:22px; height:22px; }
+  .file .st { margin-top:4px; color:#56635c; min-height:16px; }
+  .err { color:#c62828 !important; font-weight:600; }
+  .file.duplicate { border-color:#c62828; background:#fdecea; }
+  .bar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  button.big { font-size:16px; padding:11px 22px; border-radius:8px; border:none; cursor:pointer; font-weight:600; }
+  button.primary { background:var(--accent); color:#fff; }
+  button.secondary { background:#fff; color:var(--accent); border:2px solid var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  #progress { flex:1; min-width:200px; font-size:14px; color:#3d4a43; }
+  progress { width:100%; height:10px; }
+  .result h3 { margin:0 0 8px; font-size:15px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .result h3 span { font-weight:400; color:#6a766f; font-size:12px; }
+  .tablewrap { overflow:auto; max-height:420px; border:1px solid var(--line); border-radius:6px; }
+  table { border-collapse:collapse; font-size:12px; }
+  th { background:#e8f3ed; border:1px solid #cfdcd5; padding:5px 8px; white-space:nowrap; text-align:left; position:sticky; top:0; }
+  button.small { padding:6px 12px; border-radius:6px; border:1px solid #9fb5aa; background:#fff; cursor:pointer; }
+  tr.total td { font-weight:700; background:#fff6d6; }
+  td.joined { font-weight:700; background:#fff6d6; }
+  .sumbox { background:#fff6d6; border:1px solid #e6cf7a; border-radius:8px; padding:10px 14px; margin:6px 0 12px; font-size:14px; line-height:1.6; }
+  details.result summary { cursor:pointer; font-weight:600; font-size:14px; }
+  td { border:1px solid #e3e8e5; padding:3px 6px; white-space:nowrap; min-width:30px; }
+  td:focus { outline:2px solid var(--accent); background:#f0fbf5; }
+  .hint { font-size:13px; color:#5b6a62; margin:8px 0 0; }
+  .downloads { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Image to Excel</h1>
+  <p>Upload invoice / table photos, click Convert, then download Excel. Your images stay on this computer. Needs internet the first time to load the text reader.</p>
+</header>
+<main>
+  <div class="card">
+    <div id="drop">
+      <div style="font-size:34px">&#128228;</div>
+      <div><strong>Click to choose images</strong> or drag &amp; drop them here</div>
+      <div class="hint">JPG, PNG, WEBP, BMP. You can pick many images at once (Desktop, Downloads, anywhere).</div>
+    </div>
+    <input type="file" id="fileInput" accept="image/*" multiple>
+    <div class="files" id="files"></div>
+  </div>
+
+  <div class="card">
+    <div class="bar">
+      <button class="big primary" id="convertBtn" disabled>Convert</button>
+      <div id="progress">Add one or more images to start.</div>
+    </div>
+  </div>
+
+  <div class="card downloads" id="downloads">
+    <div class="bar">
+      <button class="big primary" id="indivBtn">Download Individual</button>
+      <button class="big secondary" id="joinedBtn">Download Joined</button>
+    </div>
+    <p class="hint" id="savedInfo"></p>
+    <div class="bar" style="font-size:13px">
+      <button id="clearBtn" class="small">Clear all saved bills and items (start fresh)</button>
+      <button id="importBtn" class="small">Add an old Joined Excel file</button>
+      <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
+    </div>
+    <p class="hint"><b>Individual</b> = one Excel file per image (3 images gives 3 files). <b>Joined</b> = one Excel file, same headings on top, one row per bill. Joined keeps <b>every bill you have converted</b>, even after you close the page, so each new bill is added as the next row. Use "Clear saved bills" when you want to start a fresh Excel.</p>
+    <p class="hint">Each Excel file has two sheets: <b>Invoices</b> (Invoice No, Date, amounts, one row per bill) and <b>Items</b> (first sheet: every item line; if the same item is in more than one bill, even bills converted on different days, its rows come one under another and the last column <b>Joined Total</b> adds up the Total amount of that item from all bills so far). Click any value below to fix it before downloading.</p>
+  </div>
+
+  <div id="results"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const items = window.__items = []; // {file, url, name, rotation:'auto'|0|90|180|270, rows, el}
+  let worker = null;
+  const OPT = Object.assign({ psm: '11', size: 4600, th: '2' }, window.__ocrOpts || {});
+
+  // ---------- file picking ----------
+  const drop = $('drop'), input = $('fileInput');
+  drop.onclick = () => input.click();
+  input.onchange = () => { addFiles(input.files); input.value = ''; };
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+
+  function addFiles(list) {
+    for (const f of list) {
+      if (!f.type.startsWith('image/')) continue;
+      const it = { file: f, url: URL.createObjectURL(f), name: f.name, rotation: 'auto', rows: null };
+      const el = document.createElement('div');
+      el.className = 'file';
+      el.innerHTML = '<button class="x" title="Remove">&times;</button><img><div class="name"></div>' +
+        '<select title="Rotation"><option value="auto">Rotation: auto</option><option value="0">No rotation</option>' +
+        '<option value="90">Rotate 90&deg; right</option><option value="180">Rotate 180&deg;</option><option value="270">Rotate 90&deg; left</option></select>' +
+        '<div class="st"></div>';
+      el.querySelector('img').src = it.url;
+      el.querySelector('.name').textContent = f.name;
+      el.querySelector('select').onchange = (e) => { it.rotation = e.target.value === 'auto' ? 'auto' : +e.target.value; };
+      el.querySelector('.x').onclick = () => { items.splice(items.indexOf(it), 1); el.remove(); refresh(); };
+      it.el = el;
+      $('files').appendChild(el);
+      items.push(it);
+    }
+    refresh();
+  }
+  function refresh() {
+    $('convertBtn').disabled = items.length === 0;
+    if (!busy) $('progress').textContent = items.length ? items.length + ' image(s) ready. Click Convert.' : 'Add one or more images to start.';
+  }
+
+  // ---------- OCR engine (fully offline, assets embedded in this file) ----------
+  function b64Bytes(id) {
+    const bin = atob($(id).textContent.trim()); const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+  async function getWorker(onProgress) {
+    if (worker) return worker;
+    if (!$('b64-core')) { // small version: OCR engine comes from the internet (jsDelivr)
+      worker = await Tesseract.createWorker('eng', 1, { logger: (m) => onProgress && onProgress(m) });
+      await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300', tessedit_pageseg_mode: OPT.psm, thresholding_method: OPT.th });
+      return worker;
+    }
+    // One self-contained worker script: OCR core + language data + tesseract worker.
+    // (Works when this page is opened straight from a folder, no server needed.)
+    const langFix = '\n;(function(){var L="' + $('b64-lang').textContent.trim() + '";' +
+      'var f=self.fetch&&self.fetch.bind(self);' +
+      'self.fetch=function(u,o){if(String(u).indexOf("traineddata")>=0){var b=atob(L),a=new Uint8Array(b.length);' +
+      'for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return Promise.resolve(new Response(a));}return f(u,o);};})();\n';
+    const blob = new Blob([b64Bytes('b64-core'), langFix, b64Bytes('b64-worker')], { type: 'application/javascript' });
+    const preludeURL = URL.createObjectURL(blob);
+    worker = await Tesseract.createWorker('eng', 1, {
+      workerPath: preludeURL,
+      workerBlobURL: false,
+      corePath: 'embedded.js',
+      langPath: 'local',
+      cacheMethod: 'none',
+      gzip: true,
+      logger: (m) => onProgress && onProgress(m),
+    });
+    await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300', tessedit_pageseg_mode: OPT.psm, thresholding_method: OPT.th });
+    return worker;
+  }
+
+  // ---------- image helpers ----------
+  function loadImg(url) {
+    return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  }
+  // rotate (clockwise degrees), scale so longest side ~ target, grayscale + contrast stretch
+  function prepCanvas(img, deg, target) {
+    const w0 = img.naturalWidth, h0 = img.naturalHeight;
+    const s = Math.min(3, target / Math.max(w0, h0));
+    const w = Math.round(w0 * s), h = Math.round(h0 * s);
+    const c = document.createElement('canvas');
+    const swap = deg === 90 || deg === 270;
+    c.width = swap ? h : w; c.height = swap ? w : h;
+    const g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2);
+    g.rotate(deg * Math.PI / 180);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, -w / 2, -h / 2, w, h);
+    const d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < p.length; i += 4) { const v = (p[i] * 299 + p[i + 1] * 587 + p[i + 2] * 114) / 1000 | 0; p[i] = v; hist[v]++; }
+    let n = p.length / 4, lo = 0, hi = 255, acc = 0;
+    for (; lo < 255; lo++) { acc += hist[lo]; if (acc > n * 0.01) break; }
+    acc = 0;
+    for (; hi > 0; hi--) { acc += hist[hi]; if (acc > n * 0.01) break; }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < p.length; i += 4) { let v = (p[i] - lo) * 255 / span; v = v < 0 ? 0 : v > 255 ? 255 : v; p[i] = p[i + 1] = p[i + 2] = v; }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.putImageData(d, 0, 0);
+    return c;
+  }
+  function wordsOf(data) {
+    const out = [], slopes = [];
+    for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) {
+      const bl = l.baseline;
+      if (bl && bl.x1 - bl.x0 > 150) slopes.push((bl.y1 - bl.y0) / (bl.x1 - bl.x0));
+      for (const w of l.words || []) {
+        const t = (w.text || '').trim();
+        if (t) out.push({ text: t, conf: w.confidence, x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 });
+      }
+    }
+    // remember typical tilt of the photo (used when lining up rows)
+    slopes.sort((a, b) => a - b);
+    const m = slopes.length ? slopes[slopes.length >> 1] : 0;
+    out.slope = Math.abs(m) < 0.2 ? m : 0;
+    return out;
+  }
+  function score(words) {
+    let s = 0;
+    for (const w of words) if (w.conf > 60 && /[A-Za-z0-9]{2,}/.test(w.text)) s += w.text.length * w.conf / 100;
+    return s;
+  }
+  async function detectRotation(w, img, status) {
+    let best = 0, bestScore = -1;
+    for (const deg of [0, 90, 270, 180]) {
+      status('Finding which way is up (' + deg + '°)...');
+      const { data } = await w.recognize(prepCanvas(img, deg, 1300), {}, { blocks: true, text: false });
+      const sc = score(wordsOf(data));
+      if (sc > bestScore) { bestScore = sc; best = deg; }
+    }
+    return best;
+  }
+
+  // ---------- words -> table rows ----------
+  function toRows(words) {
+    words = words.filter((w) => w.conf > (w.text.length <= 2 ? 55 : 25) && !/^[|_\-—=~.,:;'"`\\/]+$/.test(w.text));
+    if (!words.length) return [];
+    const hs = words.map((w) => w.y1 - w.y0).sort((a, b) => a - b);
+    const medH = hs[hs.length >> 1] || 10;
+    // group into rows: walk left to right and follow each row's own height,
+    // so tilted / curved photos still keep a row together
+    const slope = words.slope || 0;
+    const ws = words.slice().sort((a, b) => a.x0 - b.x0);
+    const lines = [];
+    for (const w of ws) {
+      const xc = (w.x0 + w.x1) / 2, yc = (w.y0 + w.y1) / 2;
+      let best = null, bd = Infinity;
+      for (const l of lines) {
+        const d = Math.abs(l.yc + slope * (xc - l.xc) - yc);
+        if (d < bd) { bd = d; best = l; }
+      }
+      if (best && bd < medH * 0.75) { best.words.push(w); best.yc = yc; best.xc = xc; best.x1 = w.x1; best.ys += yc; }
+      else lines.push({ yc, xc, x1: w.x1, ys: yc, words: [w] });
+    }
+    lines.forEach((l) => { l.order = l.ys / l.words.length - slope * l.words[0].x0; });
+    lines.sort((a, b) => a.order - b.order);
+    // split each line into cells on big horizontal gaps
+    const cellLines = lines.map((l) => {
+      l.words.sort((a, b) => a.x0 - b.x0);
+      const cells = []; let cur = null;
+      for (const w of l.words) {
+        const h = Math.max(medH, w.y1 - w.y0);
+        if (cur && w.x0 - cur.x1 < h * 1.4) { cur.text += ' ' + w.text; cur.x1 = Math.max(cur.x1, w.x1); cur.words.push(w); }
+        else { cur = { text: w.text, x0: w.x0, x1: w.x1, words: [w] }; cells.push(cur); }
+      }
+      return cells;
+    });
+    // align cells into columns by clustering their left edges
+    const lefts = [];
+    cellLines.forEach((cs) => cs.forEach((c) => lefts.push(c.x0)));
+    lefts.sort((a, b) => a - b);
+    const tol = medH * 2.2, cols = [];
+    for (const x of lefts) {
+      const last = cols[cols.length - 1];
+      if (last && x - last.max <= tol) { last.max = x; last.sum += x; last.n++; } else cols.push({ min: x, max: x, sum: x, n: 1 });
+    }
+    const centers = cols.map((c) => c.sum / c.n);
+    const rows = cellLines.map((cs) => {
+      const row = [];
+      for (const c of cs) {
+        let k = 0, bd = Infinity;
+        centers.forEach((m, i) => { const d = Math.abs(m - c.x0); if (d < bd) { bd = d; k = i; } });
+        while (row[k] !== undefined && k < centers.length) k++;
+        row[k] = c.text;
+      }
+      for (let i = 0; i < row.length; i++) if (row[i] === undefined) row[i] = '';
+      return row;
+    });
+    // drop columns that are empty everywhere
+    const width = Math.max(...rows.map((r) => r.length));
+    const keep = [];
+    for (let i = 0; i < width; i++) if (rows.some((r) => r[i])) keep.push(i);
+    const out = rows.map((r) => keep.map((i) => r[i] || '')).filter((r) => r.some((v) => v));
+    out.cells = cellLines; out.medH = medH;
+    return out;
+  }
+
+  // ---------- pick invoice fields out of the text ----------
+  const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
+  const LABELS = [
+    { name: 'Invoice No', re: /\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, dir: 'below', digit: true },
+    { name: 'Invoice Date', re: /\b((inv[a-z]{0,5}|bill)\s*date|date\s*of\s*invoice|dated)\b\s*:?/i, dir: 'right', digit: true },
+    { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
+    { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
+    { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
+    { name: 'Sales Agent', re: /\bsales\s*(agent|person|executive)\s*:?/i, dir: 'below' },
+    { name: 'Taxable Amount', re: /\b(taxable\s*(amount|value)|sub\s*-?\s*total)\s*:?/i, dir: 'below', num: true },
+    { name: 'Tax Amount', re: /\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, dir: 'below', num: true },
+    { name: 'Gross Amount', re: /\bgross\s*amount\s*:?/i, dir: 'below', num: true },
+    { name: 'TCS %', re: /\bTCS\s*%\s*:?/i, dir: 'below', pct: true },
+    { name: 'Total Amount', re: [/\b(grand\s*total|total\s*invoice\s*val\w*|invoice\s*(total|val\w*)|amount\s*incl\.?\s*TCS|amount\s*payable)\s*(\(\w+\))?\s*:?/i, /\b(total\s*amount|net\s*amount)\s*:?/i, /^total\s*:?$/i], dir: 'right', num: true },
+    { name: 'Place of Supply', re: /\bplace\s*of\s*supply\s*:?/i, dir: 'right' },
+    { name: 'State Code', re: /\bstate\s*code\s*:?/i, dir: 'right', digit: true },
+    { name: 'Payment Terms', re: /\b(payment\s*(conditions|terms)|mode\s*\/?\s*terms\s*of\s*payment)\s*:?/i, dir: 'right' },
+    { name: 'Delivery Terms', re: /\b(delivery\s*(conditions|terms)|terms\s*of\s*delivery)\s*:?/i, dir: 'right' },
+    { name: 'Forwarder', re: /\b(forwarder|dispatched\s*through|transporter)\s*:?/i, dir: 'right' },
+    { name: 'No. of Cartons', re: /\b(number|no\.?)\s*of\s*(cartons|packages|boxes)\s*:?/i, dir: 'right', digit: true },
+  ];
+  const HEADINGS = ['Seller', 'Invoice No', 'Invoice Date', 'Customer No', 'Order No', 'Order Date', 'Bill To Name', 'Bill To Address',
+    'GSTIN', 'Sales Agent', 'Taxable Amount', 'IGST %', 'CGST %', 'SGST %', 'Tax Amount', 'Gross Amount', 'TCS %', 'Total Amount',
+    'Place of Supply', 'State Code', 'Payment Terms', 'Delivery Terms', 'Forwarder', 'No. of Cartons', 'Page','Courier Date', 'Courier Address'];
+  // anything that looks like a heading/label rather than a value
+  const isLabel = (t) => LABELS.some((l) => [].concat(l.re).some((re) => re.test(t))) || /:\s*$/.test(t) ||
+    (/^(po|p\.o\.?|order|invoice|inv|bill|due|ship|gstin|gst|pan|date|dated|no\.?|number|ref|reference|references|buyer|consignee|total|qty|quantity|rate|amount|hsn|description|phone|mobile|email|address|dispatch|despatch|delivery|destination|vehicle|e-?way|terms|mode|supplier|state|cin|irn|ack)\b/i.test(t) && t.split(/\s+/).length <= 4 && !/\d{3,}/.test(t));
+  const clean = (t) => (t || '').replace(/^[\s:;.,|]+|[\s|]+$/g, '');
+
+  function extractFields(rows) {
+    const L = rows.cells || [], H = rows.medH || 10, f = {};
+    const overlap = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > -H;
+    for (const lab of LABELS) {
+      let val = '';
+      for (const re of [].concat(lab.re)) { // several label spellings: the first one listed wins
+      if (val) break;
+      outer: for (let i = 0; i < L.length; i++) for (const c of L[i]) {
+        const m = c.text.match(re); if (!m) continue;
+        const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.num || MONEY.test(t.replace(/\s/g, ''))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
+        const near = (x) => overlap(x, c) || (lab.pct && x.x0 < c.x1 + H * 25);
+        const rest = clean(c.text.slice(m.index + m[0].length));
+        if (ok(rest)) { val = rest; break outer; }
+        const right = () => { const r = L[i].filter((d) => d.x0 > c.x1).sort((a, b) => a.x0 - b.x0)[0]; return r && ok(clean(r.text)) ? clean(r.text) : ''; };
+        const below = () => {
+          for (let j = i + 1; j < Math.min(L.length, i + 4); j++) {
+            const d = L[j].filter(near).sort((a, b) => Math.abs(a.x0 - c.x0) - Math.abs(b.x0 - c.x0))[0];
+            if (d && ok(clean(d.text))) return clean(d.text);
+          }
+          return '';
+        };
+        val = lab.dir === 'right' ? (right() || below()) : (below() || right());
+        if (val) break outer;
+      }
+      }
+      f[lab.name] = lab.num ? val.replace(/[₹$€£\s]/g, '') : val;
+    }
+    {
+      const n = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
+      const [tx, tot] = fixTax(n('Taxable Amount'), n('Tax Amount'), n('Total Amount'));
+      if (tx != null && n('Tax Amount') != null) f['Tax Amount'] = String(tx);
+      if (tot != null && n('Total Amount') != null) f['Total Amount'] = String(tot);
+    }
+    const all = L.map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
+    for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '\\s*[:%]?\\s*(\\d+(?:\\.\\d+)?)\\s*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
+    const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
+    f['Seller'] = seller ? seller[1].trim() : '';
+    const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
+    const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
+    if (seller && BUYER.test(seller[1])) f['Seller'] = '';
+    const top = L.slice(0, 15).flat().map((c) => clean(c.text)).filter((t) => !BUYER.test(t) && !isLabel(t) && !/invoice/i.test(t));
+    if (!f['Seller']) f['Seller'] = top.find((t) => /\b(pvt|private|ltd|limited|llp|inc|gmbh|corporation)\b/i.test(t)) || '';
+    if (!f['Seller']) { // the big company name/logo text at the top
+      const caps = [];
+      for (const cs of L.slice(0, 8)) for (const c of cs) if (/^[A-Z][A-Z&.\- ]{3,}$/.test(c.text) && !/^(TAX )?INVOICE$/.test(c.text) && !PLACE.test(c.text) && !BUYER.test(c.text)) caps.push(c.text);
+      f['Seller'] = caps.slice(0, 2).join(' ');
+    }
+    if (!f['Seller']) f['Seller'] = top.find((t) => /\b(enterprises?|traders|agencies|industries|electronics?|technologies|systems|devices|couriers?)\b/i.test(t) && !PLACE.test(t)) || '';
+    // "DLA-26-27-199 03-10-2026": a date stuck to the invoice number goes to Invoice Date
+    const DATE = /\s+(\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})$/;
+    for (const k of ['Invoice Date', 'Order Date']) { const t = (f[k] || '').match(/^(\d{1,4}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\s+\d{1,2}[.:]\d{2}/); if (t) f[k] = t[1]; }
+    const dm = (f['Invoice No'] || '').match(DATE);
+    if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
+    const gst = all.toUpperCase().replace(/[\s]/g, ' ').match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/g);
+    f['GSTIN'] = gst ? Array.from(new Set(gst)).join(', ') : '';
+    const pg = all.match(/\bpage\s*\d+\s*of\s*\d+/i); f['Page'] = pg ? pg[0] : '';
+    // Bill To block: lines under the "Bill to" label, same left edge
+    f['Bill To Name'] = ''; f['Bill To Address'] = '';
+    for (let i = 0; i < L.length && !f['Bill To Name']; i++) for (const c of L[i]) {
+      if (!/\b(bill(ed)?\s*to|buyer|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      const got = []; let miss = 0;
+      for (let j = i + 1; j < L.length && got.length < 10 && miss < 2; j++) {
+        const d = L[j].find((x) => Math.abs(x.x0 - c.x0) < H * 4);
+        if (!d) { miss++; continue; }
+        miss = 0;
+        if (isLabel(d.text) || /invoice/i.test(d.text) || /\b(s\.?\s*no|sl\.?\s*no|description|particulars|q'?ty|quantity)\b/i.test(L[j].map((x) => x.text).join(' '))) break;
+        got.push(clean(d.text).replace(/,+$/, ''));
+        if (/^(india|usa|uk|germany|china|uae|singapore)$/i.test(clean(d.text))) break;
+      }
+      if (got.length) { f['Bill To Name'] = got[0]; f['Bill To Address'] = got.slice(1).join(', '); }
+      break;
+    }
+    return f;
+  }
+
+  // ---------- pick out the item lines (description, qty, rate, amount) ----------
+  const toNum = (t) => { const m = String(t || '').replace(/[₹$€£,\s]/g, '').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
+  function colType(t) {
+    t = t.toLowerCase();
+    if (/taxable/.test(t)) return 'taxable';
+    if (/\b(tax|gst|igst)\s*amount|\btax\s*amt/.test(t)) return 'tax';
+    if (/\b(gst|tax|igst)\s*(rate|%)|%/.test(t)) return 'other';
+    if (/\btotal\s*(value|amount)|\bline\s*total|\bnet\s*(amount|value)|\bext(ended|\.)?\s*(price|amount|value)?\b/.test(t)) return 'total';
+    if (/\b(q'?ty|quantity|qnty)\b/.test(t)) return /\b(ordered|order|b\/?o|back|pending|balance)\b/.test(t) ? 'other' : 'qty';
+    if (/\bhsn|sac\b/.test(t)) return 'hsn';
+    if (/(amount|total|value|price-\s*[a-z]{3}\b)/.test(t) && !/\bper\b|unit|rate/.test(t)) return 'amount';
+    if (/\b(rate|price|unit\s*(price|cost)|mrp)\b/.test(t)) return 'rate';
+    if (/\b(part\s*(no|number|#)|mfr|mpn|cust(omer)?\s*part|model)\b/.test(t)) return 'part';
+    if (/(descr|particular|item|product|material|goods|services?\b|manufacturer)/.test(t)) return 'desc';
+    if (/^(s\.?\s*no\.?|sl\.?\s*no\.?|si\.?\s*no\.?|sr\.?\s*no\.?|pos|#|no\.?)$/.test(t.trim())) return 'sno';
+    if (/\b(uom|unit|per|disc|discount|gst|tax|igst|cgst|sgst)\b/.test(t)) return 'other';
+    return null;
+  }
+  // a heading cell that holds 2 headings ("Taxable Value GST Rate") is split in two
+  const HEAD_RE = /taxable\s*value|(gst|tax)\s*rate|tax\s*amount|total\s*value|price\s*per\s*unit|unit\s*price|item\s*description|description|q'?ty\.?|quantity|uom|hsn(\/sac)?|amount|\brate\b/gi;
+  function splitHeads(cells) {
+    const out = [];
+    for (const c of cells) {
+      const ms = [...c.text.matchAll(HEAD_RE)];
+      if (ms.length < 2) { out.push(c); continue; }
+      const per = (c.x1 - c.x0) / Math.max(1, c.text.length);
+      ms.forEach((m, k) => {
+        const s0 = k === 0 ? 0 : m.index, s1 = k + 1 < ms.length ? ms[k + 1].index : c.text.length;
+        out.push({ text: c.text.slice(s0, s1).trim(), x0: c.x0 + s0 * per, x1: c.x0 + s1 * per });
+      });
+    }
+    return out;
+  }
+  const ITEM_STOP = /\b(sub\s*-?\s*total|grand\s*total|total|taxable|igst|cgst|sgst|amount\s*(chargeable|in\s*words)|bank|terms|declaration|round(ed)?\s*off|merchandise|payee)\b/i;
+  // keep only real item lines: a real name (or part number) and a qty or rate; repair amounts that don't add up
+  function cleanItems(list) {
+    return (list || []).map((x) => {
+      x = Object.assign({}, x);
+      ['qty', 'rate', 'taxable', 'tax', 'total', 'amount'].forEach((k) => { if (x[k] === '' || x[k] === undefined) x[k] = null; else if (x[k] != null) x[k] = toNum(x[k]); });
+      if (x.taxable == null && x.amount != null) x.taxable = x.amount; // older versions called it "amount"
+      delete x.amount;
+      x.item = String(x.item || ''); x.part = String(x.part || ''); x.hsn = String(x.hsn || '');
+      if (x.qty != null && x.rate != null) {
+        const want = x.qty * x.rate;
+        if (x.taxable == null || Math.abs(x.taxable - want) > Math.max(1, want * 0.01)) {
+          // the old page sometimes put the tax in the amount column
+          if (x.tax == null && x.taxable != null && x.taxable < want) x.tax = x.taxable;
+          x.taxable = +want.toFixed(2);
+        }
+      }
+      [x.tax, x.total] = fixTax(x.taxable, x.tax, x.total);
+      if (x.total == null && x.taxable != null && x.tax != null) x.total = +(x.taxable + x.tax).toFixed(2);
+      return x;
+    }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
+        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part)) && (x.qty != null || x.rate != null));
+  }
+  // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
+  function fixTax(taxable, tax, total) {
+    if (taxable == null || tax == null || total == null || Math.abs(taxable + tax - total) < 0.02) return [tax, total];
+    const fits = (t) => [0.05, 0.12, 0.18, 0.28, 0.03, 0.025, 0.06, 0.09, 0.14].some((r) => Math.abs(taxable * r - t) <= 0.05);
+    if (fits(total - taxable)) return [+(total - taxable).toFixed(2), total]; // tax was misread
+    if (fits(tax)) return [tax, +(taxable + tax).toFixed(2)]; // total was misread
+    return [tax, total];
+  }
+  function extractItems(rows) {
+    const L = rows.cells || [];
+    const headish = (line) => line.length && line.filter((c) => colType(c.text)).length / line.length >= 0.6;
+    for (let i0 = 0; i0 < L.length; i0++) {
+      if (!headish(L[i0])) continue;
+      // table headings are often on 2-3 lines ("HSN/" over "SAC"): use all heading lines together
+      let i = i0; const hcells = [...L[i0]];
+      while (i + 1 < L.length && i - i0 < 3 && headish(L[i + 1])) { i++; hcells.push(...L[i]); }
+      const cols = [];
+      for (const x of splitHeads(hcells).map((c) => ({ c, t: colType(c.text) })).filter((x) => x.t)) {
+        const o = cols.find((y) => Math.min(y.c.x1, x.c.x1) - Math.max(y.c.x0, x.c.x0) > 0.5 * Math.min(y.c.x1 - y.c.x0, x.c.x1 - x.c.x0));
+        if (!o) cols.push(x); else if (o.t === 'other' && x.t !== 'other') Object.assign(o, x);
+      }
+      const types = new Set(cols.map((x) => x.t));
+      const money = types.has('amount') || types.has('taxable') || types.has('total');
+      if (!((types.has('desc') || types.has('part')) && (types.has('qty') || money)) && !(types.has('qty') && money)) continue;
+      cols.sort((a, b) => (a.c.x0 + a.c.x1) - (b.c.x0 + b.c.x1));
+      if (window.__dbgItems) console.log('HDR ' + cols.map((x) => x.t + ':' + x.c.text + '@' + Math.round(x.c.x0) + '-' + Math.round(x.c.x1)).join(' | '));
+      const mids = cols.map((x) => (x.c.x0 + x.c.x1) / 2);
+      const ov = (w, c) => Math.min(w.x1, c.x1 + 4) - Math.max(w.x0, c.x0 - 4);
+      const isNum = (t) => /^[\[(]?[₹$]?[\d.,]+[\])]?%?$/.test(t);
+      const TEXTCOL = ['desc', 'part'];
+      // which column a piece of text belongs to
+      const colOf = (w) => {
+        const hits = cols.filter((x) => ov(w, x.c) > 0);
+        if (hits.length === 1) return hits[0].t;
+        if (hits.length > 1) return hits.sort((a, b) => ov(w, b.c) - ov(w, a.c))[0].t;
+        // in the gap between two headings: left-aligned text goes to the text column, numbers to the nearest heading
+        const cx = (w.x0 + w.x1) / 2;
+        const left = cols.filter((x) => x.c.x1 < w.x0).pop(), right = cols.find((x) => x.c.x0 > w.x1);
+        if (!isNum(w.text)) { if (right && TEXTCOL.includes(right.t)) return right.t; if (left && TEXTCOL.includes(left.t)) return left.t; }
+        let k = 0, bd = Infinity; mids.forEach((m, j) => { const d = Math.abs(m - cx); if (d < bd) { bd = d; k = j; } });
+        return cols[k].t;
+      };
+      const place = (c) => (cols.filter((x) => ov(c, x.c) > 0).length > 1 ? (c.words || [c]) : [c]); // split a cell only if it spans 2 headings
+      const out = []; let blank = 0, pending = { desc: '', part: '' };
+      for (let j = i + 1; j < L.length && blank < 4; j++) {
+        const line = L[j].map((c) => c.text).join(' ');
+        if (ITEM_STOP.test(line)) break;
+        if (L[j].every((c) => colType(c.text))) continue; // another heading line, like "Cust Part No."
+        const r = {};
+        for (const c of L[j]) for (const w of place(c)) {
+          let t = colOf(w);
+          if (t === 'sno' && !/^\d{1,3}\.?$/.test(w.text)) t = cols.some((x) => x.t === 'desc') ? 'desc' : 'part';
+          r[t] = r[t] ? r[t] + ' ' + w.text : w.text;
+        }
+        if (window.__dbgItems) console.log('ROW ' + JSON.stringify(r));
+        // "15,100" in a rate column is 15.100 (comma used as the decimal point)
+        if (r.rate && /^[^\d]*\d+,\d{2,3}[^\d]*$/.test(r.rate.trim())) r.rate = r.rate.replace(',', '.');
+        let qty = toNum(r.qty), rate = toNum(r.rate), taxable = toNum(r.taxable), amt = toNum(r.amount), tax = toNum(r.tax), total = toNum(r.total);
+        if (taxable == null) taxable = amt;
+        const isItem = (qty != null || taxable != null || total != null) && (r.desc || r.part || r.sno || r.hsn);
+        if (isItem) {
+          if (qty != null && rate != null) {
+            // taxable amount should be qty x rate; if it was misread, use the number on the line that fits
+            const want = qty * rate;
+            if (taxable == null || Math.abs(taxable - want) > Math.max(1, want * 0.01)) {
+              const hit = L[j].map((c) => toNum(c.text)).filter((n) => n != null).find((n) => Math.abs(n - want) <= Math.max(1, want * 0.01));
+              taxable = hit != null ? hit : +want.toFixed(2);
+            }
+          } else if (qty == null && rate && taxable != null) {
+            const q = taxable / rate; if (Math.abs(q - Math.round(q)) < 0.02) qty = Math.round(q); // qty not readable: taxable / rate
+          } else if (rate == null && qty && taxable != null) rate = +(taxable / qty).toFixed(3);
+          [tax, total] = fixTax(taxable, tax, total);
+          if (total == null && taxable != null && tax != null) total = +(taxable + tax).toFixed(2);
+          if (tax == null && taxable != null && total != null && total >= taxable) tax = +(total - taxable).toFixed(2);
+          out.push({ item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
+            hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
+          pending = { desc: '', part: '' }; blank = 0;
+        } else if ((r.desc || r.part) && !r.qty && !r.taxable && !r.total && !r.amount) {
+          const last = out[out.length - 1];
+          // text lines above the first item (e.g. part number) belong to it; lines below go to the item above
+          if (!last) { if (r.desc) pending.desc += ' ' + r.desc; if (r.part) pending.part += ' ' + r.part; }
+          else { if (r.desc) last.item = clean(last.item + ' ' + r.desc); if (r.part) last.part = clean(last.part + ' ' + r.part); }
+        } else blank++;
+      }
+      // drop junk lines (like "[" or a misread Total line): need a real word or a part number
+      const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part))
+        .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null)); // a later line with no qty and no rate is a total line
+      if (cleanItems(good).length) return cleanItems(good);
+    }
+    return [];
+  }
+
+  // ---------- saved bills (kept in this browser so Joined keeps adding up) ----------
+  const KEY = 'imageToExcel.savedBills.v1';
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { saved = []; }
+  saved.forEach((b) => { b.items = cleanItems(b.items); }); // also repairs bills saved by older versions of this page
+  function persist() {
+    try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, size: b.size, fields: b.fields, items: b.items || [] })))); }
+    catch (e) { try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, fields: b.fields, items: [] })))); } catch (e2) {} }
+    $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> (these all go into Download Joined)';
+    $('downloads').style.display = saved.length || items.some((x) => x.rows) ? 'block' : 'none';
+  }
+  function saveBill(it) {
+    saved.push({ name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
+  }
+  // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
+  const invKey = (f) => String((f && f['Invoice No']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  function findDuplicate(it) {
+    const k = invKey(it.fields);
+    if (k.length >= 3) { const b = saved.find((x) => invKey(x.fields) === k); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' is already saved (from ' + b.name + ')'; }
+    const same = saved.find((x) => x.name === it.name && x.size === it.file.size);
+    if (same) return 'this image was already converted';
+    return '';
+  }
+  $('clearBtn').onclick = () => {
+    if (!saved.length) return;
+    if (!confirm('Remove all ' + saved.length + ' saved bills and their items? The Items table and totals start again from zero. (Excel files you already downloaded are not touched.)')) return;
+    saved = []; persist(); renderResults();
+    $('progress').textContent = 'All saved bills and items cleared. Upload bills and click Convert to start again.';
+  };
+  $('importBtn').onclick = () => $('importInput').click();
+  $('importInput').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const wb = XLSX.read(await f.arrayBuffer());
+      const ws = wb.Sheets['Invoices'] || wb.Sheets[wb.SheetNames[0]];
+      const data = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      const head = (data[0] || []).map((h) => String(h).trim());
+      let n = 0, dup = 0; const added = [];
+      data.slice(1).forEach((r) => {
+        if (!r.some((v) => String(v).trim())) return;
+        const fields = {}; head.forEach((h, i) => { fields[h] = String(r[i] == null ? '' : r[i]); });
+        if (invKey(fields).length >= 3 ? saved.some((b) => invKey(b.fields) === invKey(fields)) : saved.some((b) => b.name === fields['Image'])) { dup++; return; }
+        const nb = { name: fields['Invoice No'] || fields['Order No'] || ('Row ' + (n + 1)), fields, items: [] }; saved.push(nb); added.push(nb); n++;
+      });
+      const iws = wb.Sheets['Items'];
+      if (iws) {
+        const idata = XLSX.utils.sheet_to_json(iws, { header: 1, defval: '', raw: true });
+        const ih = (idata[0] || []).map((h) => String(h).trim()); const col = (h) => ih.indexOf(h);
+        idata.slice(1).forEach((r) => {
+          const ref = String(r[col('Invoice / Order No')] ?? r[col('Invoice No')] ?? '').trim();
+          if (!ref || /joined\s*total/i.test(ref)) return; // skip blank and total rows
+          const b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
+          if (!b) return;
+          const g = (h) => (col(h) >= 0 ? r[col(h)] : '');
+          b.items.push({ item: String(g('Item') || ''), part: String(g('Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Qty')), rate: toNum(g('Rate')),
+            taxable: toNum(g('Taxable Amount') !== '' ? g('Taxable Amount') : g('Amount')), tax: toNum(g('Tax Amount')), total: toNum(g('Total')) });
+        });
+      }
+      added.forEach((b) => { b.items = cleanItems(b.items); });
+      persist(); renderResults();
+      $('progress').textContent = 'Added ' + n + ' bill(s) from ' + f.name + '.' + (dup ? ' Skipped ' + dup + ' duplicate bill(s) already saved.' : '') + ' New bills you convert will be added after them.';
+    } catch (err) { alert('Could not read that Excel file: ' + err.message); }
+  };
+
+  // ---------- convert ----------
+  let busy = false;
+  $('convertBtn').onclick = async () => {
+    if (busy || !items.length) return;
+    busy = true; $('convertBtn').disabled = true;
+    const prog = $('progress');
+    try {
+      prog.textContent = 'Loading text reader (first time takes a few seconds)...';
+      const w = await getWorker();
+      const dups = []; let converted = 0; prog.classList.remove('err');
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i], st = it.el.querySelector('.st');
+        if (it.done) continue; // already handled earlier
+        st.classList.remove('err');
+        const tag = 'Image ' + (i + 1) + ' of ' + items.length + ': ';
+        const status = (t) => { prog.textContent = tag + t; st.textContent = t; };
+        const img = await loadImg(it.url);
+        let deg = it.rotation;
+        if (deg === 'auto') deg = await detectRotation(w, img, status);
+        status('Reading text...');
+        const { data } = await w.recognize(prepCanvas(img, deg, OPT.size), {}, { blocks: true, text: true });
+        it.words = wordsOf(data); it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
+        it.text = data.text;
+        it.deg = deg;
+        it.done = true;
+        const dup = findDuplicate(it);
+        if (dup) {
+          it.dup = true; dups.push(it.name);
+          st.classList.add('err'); it.el.classList.add('duplicate');
+          st.textContent = 'ERROR: duplicate bill, not added. ' + dup + '.';
+          continue;
+        }
+        saveBill(it); converted++;
+        st.textContent = 'Done (' + it.rows.length + ' rows' + (deg ? ', rotated ' + deg + '°' : '') + ')';
+      }
+      prog.classList.toggle('err', dups.length > 0);
+      prog.textContent = dups.length
+        ? 'ERROR: duplicate bill, not added: ' + dups.join(', ') + '. This invoice is already saved.' + (converted ? ' The other ' + converted + ' bill(s) were converted.' : '')
+        : 'Finished! Check the details below (click any value to fix it), then download.';
+      const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
+      if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now ' + g.length + ' bills, see Joined Total column)').join(', ') + '.';
+      saved.forEach((b) => delete b.fresh);
+      if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis invoice number is already saved.'), 50);
+      persist();
+      renderResults();
+    } catch (e) {
+      console.error(e);
+      prog.textContent = 'Something went wrong: ' + (e && e.message ? e.message : e);
+    } finally {
+      busy = false; $('convertBtn').disabled = items.length === 0;
+    }
+  };
+
+  function renderResults() {
+    const box = $('results'); box.innerHTML = '';
+    const done = items.filter((it) => it.rows && !it.dup);
+    if (!saved.length && !done.length) return;
+    // 1) the main table: fixed headings, one row per bill
+    const card = document.createElement('div'); card.className = 'card result';
+    card.innerHTML = '<h3>Saved bills (this is what Download Joined gives) <span>one row per bill, same headings every time</span></h3>';
+    const wrap = document.createElement('div'); wrap.className = 'tablewrap';
+    const tb = document.createElement('table');
+    const hr = tb.insertRow(); hr.className = 'head';
+    HEADINGS.forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
+    saved.forEach((it) => {
+      const tr = tb.insertRow();
+      HEADINGS.forEach((h) => {
+        const td = tr.insertCell(); td.textContent = it.fields[h] || '';
+        if (h !== 'Image') { td.contentEditable = 'true'; td.oninput = () => { it.fields[h] = td.textContent; persist(); }; }
+      });
+    });
+    wrap.appendChild(tb); card.appendChild(wrap);
+    // 2) items: same item from each bill one under another, then the joined total
+    const ir = itemRows(saved);
+    const c2 = document.createElement('div'); c2.className = 'card result';
+    c2.innerHTML = '<h3>Items: same item from every bill, added together <span>also the first sheet ("Items") in Download Joined</span></h3>';
+    box.appendChild(c2); box.appendChild(card); // items first, bill details below
+    if (!ir.length) { c2.innerHTML += '<p class="hint">No item lines found yet. Item lines are read from tables that have headings like Description / Qty / Rate / Amount.</p>'; return; }
+    // short summary: every item that is in 2 or more bills, with its running total
+    const multi = ir.groups.filter((g) => g.length > 1);
+    if (multi.length) {
+      const sm = document.createElement('div'); sm.className = 'sumbox';
+      sm.innerHTML = '<b>Same item in more than one bill:</b>';
+      multi.forEach((g) => {
+        const d = document.createElement('div');
+        const t = g.map(({ x }) => (x.total != null ? x.total : x.taxable) || 0);
+        d.textContent = g[0].x.item + ': ' + g.length + ' bills. Total amount ' + t.map(money).join(' + ') + ' = ' + money(t.reduce((a, v) => a + v, 0)) + ' (see the Joined Total column)';
+        sm.appendChild(d);
+      });
+      c2.appendChild(sm);
+    }
+    const w2 = document.createElement('div'); w2.className = 'tablewrap';
+    const t2 = document.createElement('table');
+    const h2 = t2.insertRow(); ITEM_HEAD.forEach((h) => { const th = document.createElement('th'); th.textContent = h; h2.appendChild(th); });
+    const keys = ITEM_KEYS;
+    ir.forEach((r) => {
+      const tr = t2.insertRow();
+      if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = ITEM_HEAD.length; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
+      if (r.kind === 'total') tr.className = 'total';
+      r.cells.forEach((v, ci) => {
+        const td = tr.insertCell(); td.textContent = v;
+        if (ci === ITEM_HEAD.length - 1) td.className = 'joined';
+        if (r.kind === 'row' && keys[ci]) {
+          td.contentEditable = 'true';
+          td.onblur = () => {
+            const k = keys[ci]; const t = td.textContent.trim();
+            r.x[k] = ['qty', 'rate', 'taxable', 'tax', 'total'].includes(k) ? toNum(t) : t;
+            persist(); renderResults();
+          };
+        }
+      });
+    });
+    w2.appendChild(t2); c2.appendChild(w2);
+  }
+
+  // ---------- Excel ----------
+  const NUM = /^-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/;
+  function cellValue(v) {
+    v = (v || '').trim();
+    if (NUM.test(v) && !/^-?0\d/.test(v)) {
+      const n = parseFloat(v.replace(/,/g, ''));
+      if (isFinite(n)) return { v: n, t: 'n', z: v.includes('.') ? '#,##0.' + '0'.repeat(v.split('.')[1].length) : '#,##0' };
+    }
+    return { v, t: 's' };
+  }
+  function sheetFrom(rows) {
+    const ws = {}; let maxC = 0;
+    rows.forEach((r, ri) => r.forEach((v, ci) => {
+      if (v === '' || v == null) return;
+      ws[XLSX.utils.encode_cell({ r: ri, c: ci })] = cellValue(String(v));
+      maxC = Math.max(maxC, ci);
+    }));
+    ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, rows.length - 1), c: maxC } });
+    const widths = [];
+    rows.forEach((r) => r.forEach((v, ci) => { widths[ci] = Math.max(widths[ci] || 6, Math.min(50, String(v || '').length + 2)); }));
+    ws['!cols'] = widths.map((w) => ({ wch: w }));
+    return ws;
+  }
+  const baseName = (n) => n.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_');
+
+  const fieldRow = (it) => HEADINGS.map((h) => it.fields[h] || '');
+  const ITEM_HEAD = ['Item', 'Invoice / Order No', 'Date', 'Qty', 'Rate', 'Taxable Amount', 'Tax Amount', 'Total', 'Part No', 'HSN', 'Seller', 'Joined Total'];
+  const ITEM_KEYS = ['item', null, null, 'qty', 'rate', 'taxable', 'tax', 'total', 'part', 'hsn', null, null];
+  // photos often misread look-alike letters (O/0, S/5, I/1, B/8, Z/2), so compare part numbers loosely
+  const partNorm = (t) => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+    .replace(/O/g, '0').replace(/[SZ]/g, (m) => (m === 'S' ? '5' : '2')).replace(/[IL]/g, '1').replace(/B/g, '8');
+  const nameNorm = (t) => String(t || '').toUpperCase().replace(/[^A-Z]/g, '');
+  function editDist(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  const partToks = (t) => String(t || '').split(/\s+/).map(partNorm).filter((w) => w.length >= 5 && /\d/.test(w));
+  function tokClose(a, b) {
+    if (a.endsWith(b) || b.endsWith(a)) return true; // 576-V39ZA05P vs V39ZA05P
+    return editDist(a, b) <= (Math.min(a.length, b.length) >= 8 ? 2 : 1);
+  }
+  function sameItem(x, y) {
+    const pa = partToks(x.part), pb = partToks(y.part), na = nameNorm(x.item), nb = nameNorm(y.item);
+    if (pa.length && pb.length) return pa.some((a) => pb.some((b) => tokClose(a, b))); // both have part numbers: they decide
+    return na.length >= 3 && na === nb; // otherwise the item names must match
+  }
+  const fmt = (n) => (n == null || n === '' ? '' : (Math.round(n * 1000) / 1000).toString());
+  const money = (n) => (n == null || n === '' ? '' : (Math.round(n * 100) / 100).toFixed(2));
+  const billRef = (b) => b.fields['Invoice No'] || b.fields['Order No'] || b.name || '';
+  const sum = (g, k) => { const v = g.filter(({ x }) => x[k] != null && x[k] !== ''); return v.length ? v.reduce((a, { x }) => a + Number(x[k]), 0) : null; };
+  // same item from different bills: one row per bill, one under another, then a joined total
+  function itemRows(list) {
+    const groups = [];
+    list.forEach((b) => (b.items || []).forEach((x) => {
+      const g = groups.find((gr) => gr.some((e) => e.b !== b && sameItem(e.x, x)));
+      if (g) g.push({ b, x }); else groups.push([{ b, x }]);
+    }));
+    const out = [];
+    for (const g of groups) {
+      // Joined Total = this bill's Total + the Totals of all earlier bills with the same item
+      let run = 0;
+      g.forEach(({ b, x }) => {
+        const t = x.total != null ? x.total : x.taxable;
+        if (t != null) run += Number(t);
+        out.push({ kind: 'row', b, x, cells: [x.item, billRef(b), b.fields['Invoice Date'] || b.fields['Order Date'] || '',
+          fmt(x.qty), money(x.rate), money(x.taxable), money(x.tax), money(x.total), x.part, x.hsn, b.fields['Seller'] || '', money(run)] });
+      });
+      out.push({ kind: 'gap', cells: [] });
+    }
+    if (out.length) out.pop();
+    out.groups = groups;
+    return out;
+  }
+  function addSheets(wb, list) {
+    const ir = itemRows(list);
+    if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([ITEM_HEAD].concat(ir.map((r) => r.cells))), 'Items'); // first sheet
+    XLSX.utils.book_append_sheet(wb, sheetFrom([HEADINGS].concat(list.map(fieldRow))), 'Invoices');
+
+  }
+  $('indivBtn').onclick = async () => {
+    for (const it of items.filter((x) => x.rows && !x.dup)) {
+      const wb = XLSX.utils.book_new();
+      addSheets(wb, [it]);
+      XLSX.writeFile(wb, baseName(it.name) + '.xlsx');
+      await new Promise((r) => setTimeout(r, 400)); // let the browser start each download
+    }
+  };
+  $('joinedBtn').onclick = () => {
+    if (!saved.length) return;
+    const wb = XLSX.utils.book_new();
+    addSheets(wb, saved);
+    XLSX.writeFile(wb, 'joined_' + saved.length + '_bills.xlsx');
+  };
+  persist();
+  if (saved.length) { renderResults(); $('progress').textContent = saved.length + ' bill(s) saved from before. Add more images and click Convert to add them.'; }
+})();
+</script>
+</body>
+</html>
