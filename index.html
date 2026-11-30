@@ -423,7 +423,19 @@
         if (val) break outer;
       }
       }
-      f[lab.name] = lab.num ? val.replace(/[₹$€£\s]/g, '') : val;
+      f[lab.name] = lab.num ? fixDec(val).replace(/[₹$€£\s]/g, '') : val;
+    }
+    {
+      const n0 = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
+      const tot0 = n0('Total Amount'), floor = Math.max(n0('Tax Amount') || 0, n0('Taxable Amount') || 0);
+      if (tot0 == null || tot0 <= floor) {
+        let best = null;
+        for (const cs of L) {
+          if (!cs.some((c) => /^(grand\s*)?total\s*:?$/i.test(clean(c.text)))) continue;
+          for (const c of cs) { const v = fixDec(clean(c.text)).replace(/[₹$€£\s]/g, ''); if (MONEY.test(v)) { const x = toNum(v); if (x > floor && (best == null || x > best)) best = x; } }
+        }
+        if (best != null) f['Total Amount'] = String(best);
+      }
     }
     {
       const n = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
@@ -432,12 +444,16 @@
       if (tot != null && n('Total Amount') != null) f['Total Amount'] = String(tot);
     }
     const all = L.map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
-    for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '\\s*[:%]?\\s*(\\d+(?:\\.\\d+)?)\\s*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
+    for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '\\s*[:%@]?\\s*(\\d+(?:\\.\\d+)?)\\s*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
     f['Seller'] = seller ? seller[1].trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
     const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
     if (seller && BUYER.test(seller[1])) f['Seller'] = '';
+    if (!f['Seller']) {
+      const sig = all.match(/(?:^|\s)for\s+([A-Z][A-Z0-9&.,'\- ]{3,}?)\s*(\([\d\s\-]+\))?\s*$/m);
+      if (sig && !BUYER.test(sig[1])) f['Seller'] = sig[1].trim();
+    }
     const top = L.slice(0, 15).flat().map((c) => clean(c.text)).filter((t) => !BUYER.test(t) && !isLabel(t) && !/invoice/i.test(t));
     if (!f['Seller']) f['Seller'] = top.find((t) => /\b(pvt|private|ltd|limited|llp|inc|gmbh|corporation)\b/i.test(t)) || '';
     if (!f['Seller']) { // the big company name/logo text at the top
@@ -474,6 +490,7 @@
   }
 
   // ---------- pick out the item lines (description, qty, rate, amount) ----------
+  const fixDec = (t) => (/\./.test(String(t || '')) ? String(t || '') : String(t || '').replace(/(\d)\s(\d{2})(?!\d)/, '$1.$2'));
   const toNum = (t) => { const m = String(t || '').replace(/[₹$€£,\s]/g, '').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
   function colType(t) {
     t = t.toLowerCase();
@@ -537,6 +554,29 @@
     if (fits(tax)) return [tax, +(taxable + tax).toFixed(2)]; // total was misread
     return [tax, total];
   }
+  // OCR often glues HSN and rate together ("85446037.88" = HSN 854460 + rate 37.88) or splits the HSN ("85461 000")
+  function fixHsn(r) {
+    if (r.hsn) {
+      const m = r.hsn.match(/^\s*(\d{2,8})\s+(\d{1,6})(?=\s|$)/);
+      if (m && [4, 6, 8].includes((m[1] + m[2]).length)) r.hsn = (m[1] + m[2]) + r.hsn.slice(m[0].length);
+      const rest = r.hsn.replace(/^\s*\d{4,8}/, '').trim(); // "85461000 100.00 mtrs": the quantity went into the HSN column
+      if (rest && !r.qty && /^\d[\d,]*(\.\d+)?\s*[a-z]*\.?$/i.test(rest)) { r.qty = rest; r.hsn = r.hsn.slice(0, r.hsn.length - rest.length).trim(); }
+    }
+    const v = (r.rate || '').replace(/[,\s₹]/g, '').match(/^(\d{8,})(\.\d{1,3})$/);
+    if (!v || (r.hsn && /\d{4}/.test(r.hsn))) return;
+    const qty = toNum(r.qty), taxable = toNum(r.taxable || r.amount);
+    let best = null;
+    for (const n of [8, 6, 4]) {
+      if (v[1].length <= n) continue;
+      const rate = parseFloat(v[1].slice(n) + v[2]);
+      let score = 0;
+      if (qty && taxable) score = Math.abs(qty * rate - taxable) <= Math.max(1, taxable * 0.01) ? 3 : 0;
+      else if (taxable) { const q = taxable / rate; score = Math.abs(q - Math.round(q)) < 0.01 && q >= 1 && q < 1e6 ? 2 : 0; }
+      else score = n === 8 ? 1 : 0;
+      if (score && (!best || score > best.score)) best = { score, hsn: v[1].slice(0, n), rate };
+    }
+    if (best) { r.hsn = best.hsn; r.rate = String(best.rate); }
+  }
   function extractItems(rows) {
     const L = rows.cells || [];
     const headish = (line) => line.length && line.filter((c) => colType(c.text)).length / line.length >= 0.6;
@@ -584,6 +624,8 @@
           r[t] = r[t] ? r[t] + ' ' + w.text : w.text;
         }
         if (window.__dbgItems) console.log('ROW ' + JSON.stringify(r));
+        ['qty', 'rate', 'taxable', 'amount', 'tax', 'total'].forEach((k) => { if (r[k]) r[k] = fixDec(r[k]); });
+        fixHsn(r);
         // "15,100" in a rate column is 15.100 (comma used as the decimal point)
         if (r.rate && /^[^\d]*\d+,\d{2,3}[^\d]*$/.test(r.rate.trim())) r.rate = r.rate.replace(',', '.');
         let qty = toNum(r.qty), rate = toNum(r.rate), taxable = toNum(r.taxable), amt = toNum(r.amount), tax = toNum(r.tax), total = toNum(r.total);
@@ -603,6 +645,8 @@
           [tax, total] = fixTax(taxable, tax, total);
           if (total == null && taxable != null && tax != null) total = +(taxable + tax).toFixed(2);
           if (tax == null && taxable != null && total != null && total >= taxable) tax = +(total - taxable).toFixed(2);
+          if (/^[A-Za-z]{1,2}\.?$/.test(pending.desc.trim())) pending.desc = ''; // "No." from a 2-line "Sl / No." heading
+          r.desc = (r.desc || '').replace(/^\d{1,3}[.)]?\s+(?=\S)/, ''); // serial number stuck to the description
           out.push({ item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
             hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
           pending = { desc: '', part: '' }; blank = 0;
@@ -726,7 +770,18 @@
     schedulePush(now);
     refreshSavedInfo();
   }
+  // items with no tax on the line: use the bill's GST % (CGST + SGST, or IGST) to fill Tax Amount and Total
+  function fillItemTax(fields, list) {
+    const pc = (k) => { const m = String(fields[k] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+    const gst = pc('IGST %') || (pc('CGST %') + pc('SGST %'));
+    if (!gst || gst > 28) return;
+    (list || []).forEach((x) => {
+      if (x.taxable == null || x.tax != null || x.total != null) return;
+      x.tax = +(x.taxable * gst / 100).toFixed(2); x.total = +(x.taxable + x.tax).toFixed(2);
+    });
+  }
   function saveBill(it) {
+    fillItemTax(it.fields, it.items);
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
   }
   // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
@@ -789,7 +844,7 @@
     try {
       prog.textContent = 'Loading text reader (first time takes a few seconds)...';
       const w = await getWorker();
-      const dups = []; let converted = 0; prog.classList.remove('err');
+      const dups = [], justAdded = []; let converted = 0; prog.classList.remove('err');
       for (let i = 0; i < items.length; i++) {
         const it = items[i], st = it.el.querySelector('.st');
         if (it.done) continue; // already handled earlier
@@ -812,7 +867,7 @@
           st.textContent = 'ERROR: duplicate bill, not added. ' + dup + '.';
           continue;
         }
-        saveBill(it); converted++;
+        saveBill(it); converted++; justAdded.push(saved[saved.length - 1].id);
         st.textContent = 'Done (' + it.rows.length + ' rows' + (deg ? ', rotated ' + deg + '°' : '') + ')';
       }
       prog.classList.toggle('err', dups.length > 0);
@@ -822,6 +877,7 @@
       const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
       if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now ' + g.length + ' bills, see Joined Total column)').join(', ') + '.';
       saved.forEach((b) => delete b.fresh);
+      itemView.only = justAdded.length ? new Set(justAdded) : null;
       if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis invoice number is already saved.'), 50);
       persist(true);
       renderResults();
@@ -884,16 +940,26 @@
     bar.querySelector('#fPart').value = itemView.part;
     bar.querySelector('#fDesc').oninput = (e) => { itemView.desc = e.target.value; drawItems(ir, w2); };
     bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(ir, w2); };
-    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(ir, w2); };
+    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(ir, w2); };
     drawItems(ir, w2);
   }
-  const itemView = { desc: '', part: '', sort: '' }; // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
+  const itemView = { desc: '', part: '', sort: '', only: null }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
   function drawItems(ir, w2) {
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const fd = norm(itemView.desc), fp = norm(itemView.part);
     let list = ir;
+    if (itemView.only) { // just converted: only those bills' items (Joined Total still counts every bill)
+      const keep = [];
+      ir.forEach((r) => {
+        if (r.kind === 'gap') { if (keep.length && keep[keep.length - 1].kind !== 'gap') keep.push(r); }
+        else if (itemView.only.has(r.b.id)) keep.push(r);
+      });
+      if (keep.length && keep[keep.length - 1].kind === 'gap') keep.pop();
+      list = keep;
+    }
     if (fd || fp || itemView.sort) {
-      list = ir.filter((r) => r.kind === 'row' && (!fd || norm(r.x.item).includes(fd)) && (!fp || norm(r.x.part).includes(fp)));
+      list = list.filter((r) => r.kind === 'row');
+      list = list.filter((r) => (!fd || norm(r.x.item).includes(fd)) && (!fp || norm(r.x.part).includes(fp)));
       if (itemView.sort) list = list.slice().sort((a, b) => {
         const va = a.x.rate, vb = b.x.rate;
         if (va == null) return 1; if (vb == null) return -1;
@@ -901,6 +967,7 @@
       });
       $('fCount').textContent = list.length + ' row(s) shown';
     } else $('fCount').textContent = '';
+    if (itemView.only) $('fCount').textContent = 'Showing only the bill(s) you just converted. Click "Show all" to see every bill.';
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
@@ -989,7 +1056,7 @@
   }
   const fmt = (n) => (n == null || n === '' ? '' : (Math.round(n * 1000) / 1000).toString());
   const money = (n) => (n == null || n === '' ? '' : (Math.round(n * 100) / 100).toFixed(2));
-  const billRef = (b) => b.fields['Invoice No'] || b.fields['Order No'] || b.name || '';
+  const billRef = (b) => b.fields['Invoice No'] || b.fields['Order No'] || ''; // blank when the bill has neither
   const sum = (g, k) => { const v = g.filter(({ x }) => x[k] != null && x[k] !== ''); return v.length ? v.reduce((a, { x }) => a + Number(x[k]), 0) : null; };
   // same item from different bills: one row per bill, one under another, then a joined total
   function itemRows(list) {
@@ -1037,6 +1104,7 @@
   refreshSavedInfo();
   if (saved.length) renderResults();
   $('viewBtn').onclick = async () => {
+    itemView.only = null;
     setSync('Loading from server...');
     await connect(true);
     if (!saved.length) { $('progress').textContent = 'No saved bills yet. Upload bills and click Convert.'; return; }
