@@ -1023,41 +1023,11 @@
     const box = $('results'); box.innerHTML = '';
     const done = items.filter((it) => it.rows && !it.dup);
     if (!saved.length && !done.length) return;
-    // 1) the main table: fixed headings, one row per bill
-    const card = document.createElement('div'); card.className = 'card result';
-    card.innerHTML = '<h3>Saved bills (this is what Download Joined gives) <span>one row per bill, same headings every time</span></h3>';
-    const wrap = document.createElement('div'); wrap.className = 'tablewrap';
-    const tb = document.createElement('table');
-    const hr = tb.insertRow(); hr.className = 'head';
-    SHOW.forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
-    saved.forEach((it) => {
-      const tr = tb.insertRow();
-      SHOW.forEach((h) => {
-        const td = tr.insertCell(); td.textContent = getField(it.fields, h);
-        if (WIDE.includes(h)) td.className = 'wrapcell';
-        if (h !== 'Image') { td.contentEditable = 'true'; td.oninput = () => { setField(it.fields, h, td.textContent); persist(); }; }
-      });
-    });
-    wrap.appendChild(tb); card.appendChild(wrap);
-    // 2) items: same item from each bill one under another, then the joined total
-    const ir = itemRows(saved);
+    // one box: every bill's item lines, then that bill's Invoice Total (the Excel download is unchanged)
     const c2 = document.createElement('div'); c2.className = 'card result';
-    c2.innerHTML = '<h3>Items: same item from every bill, added together <span>also the first sheet ("Items") in Download Joined</span></h3>';
-    box.appendChild(c2); box.appendChild(card); // items first, bill details below
-    if (!ir.length) { c2.innerHTML += '<p class="hint">No item lines found yet. Item lines are read from tables that have headings like Description / Qty / Rate / Amount.</p>'; return; }
-    // short summary: every item that is in 2 or more bills, with its running total
-    const multi = ir.groups.filter((g) => g.length > 1);
-    if (multi.length) {
-      const sm = document.createElement('div'); sm.className = 'sumbox';
-      sm.innerHTML = '<b>Same item in more than one bill:</b>';
-      multi.forEach((g) => {
-        const d = document.createElement('div');
-        const t = g.map(({ x }) => (x.total != null ? x.total : x.taxable) || 0);
-        d.textContent = g[0].x.item + ': ' + g.length + ' bills. Total amount ' + t.map(money).join(' + ') + ' = ' + money(t.reduce((a, v) => a + v, 0)) + ' (see the Joined Total column)';
-        sm.appendChild(d);
-      });
-      c2.appendChild(sm);
-    }
+    c2.innerHTML = '<h3>Items <span>each bill\'s item lines, then its Invoice Total. Click any value to fix it.</span></h3>';
+    box.appendChild(c2);
+    if (!saved.some((b) => (b.items || []).length)) c2.innerHTML += '<p class="hint">No item lines found yet. Item lines are read from tables that have headings like Description / Qty / Rate / Amount.</p>';
     // search boxes (only change what you see on the page, not the Excel)
     const bar = document.createElement('div'); bar.className = 'filterbar';
     bar.innerHTML = '<label>Search Item Description <input id="fDesc" type="search" placeholder="e.g. Varistor"></label>' +
@@ -1068,68 +1038,101 @@
     c2.appendChild(w2);
     bar.querySelector('#fDesc').value = itemView.desc;
     bar.querySelector('#fPart').value = itemView.part;
-    bar.querySelector('#fDesc').oninput = (e) => { itemView.desc = e.target.value; drawItems(ir, w2); };
-    bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(ir, w2); };
-    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(ir, w2); };
-    drawItems(ir, w2);
+    bar.querySelector('#fDesc').oninput = (e) => { itemView.desc = e.target.value; drawItems(w2); };
+    bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(w2); };
+    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(w2); };
+    drawItems(w2);
   }
   const itemView = { desc: '', part: '', sort: '', only: null }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
-  function drawItems(ir, w2) {
+  const billNo = {
+    get: (b) => billRef(b),
+    set: (b, v) => { if (!String(b.fields['Invoice No'] || '').trim() && String(b.fields['Order No'] || '').trim()) b.fields['Order No'] = v; else b.fields['Invoice No'] = v; },
+  };
+  // the page's item table: k = item key, f = bill field (fk = bill field on the Invoice Total line)
+  const VIEW_COLS = [
+    { h: 'Serial No' },
+    { h: 'Manufacturer Part No', k: 'part' },
+    { h: 'Item Description', k: 'item', wide: true },
+    { h: 'Rate / per unit', k: 'rate', m: (v) => money(v) },
+    { h: 'Quantity', k: 'qty', m: (v) => fmt(v) },
+    { h: 'Taxable Amount', k: 'taxable', m: (v) => money(v), fk: 'Taxable Amount' },
+    { h: 'Tax Amount', k: 'tax', m: (v) => money(v), fk: 'Tax Amount' },
+    { h: 'Total', k: 'total', m: (v) => money(v), fk: 'Total Amount' },
+    { h: 'HSN', k: 'hsn' },
+    { h: 'Invoice No', bill: billNo },
+    { h: 'Invoice Date', bill: { get: (b) => b.fields['Invoice Date'] || b.fields['Order Date'] || '', set: (b, v) => { b.fields['Invoice Date'] = v; } } },
+    { h: 'Seller', bill: { get: (b) => b.fields['Seller'] || '', set: (b, v) => { b.fields['Seller'] = v; } }, wide: true },
+  ];
+  const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
+  function drawItems(w2) {
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const fd = norm(itemView.desc), fp = norm(itemView.part);
-    let list = ir;
-    if (itemView.only) { // just converted: only those bills' items (Joined Total still counts every bill)
-      const keep = [];
-      ir.forEach((r) => {
-        if (r.kind === 'gap') { if (keep.length && keep[keep.length - 1].kind !== 'gap') keep.push(r); }
-        else if (itemView.only.has(r.b.id)) keep.push(r);
+    const search = !!(fd || fp || itemView.sort);
+    const bills = itemView.only && !search ? saved.filter((b) => itemView.only.has(b.id)) : saved;
+    const rows = [];
+    const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
+    if (!search) { // bill by bill: its item lines, then its Invoice Total
+      bills.forEach((b) => {
+        const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
+        if (!its.length) return;
+        if (rows.length) rows.push({ kind: 'gap' });
+        rows.push(...its);
+        const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
+        const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total'), qty: sumOf(its, 'qty') };
+        rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
       });
-      if (keep.length && keep[keep.length - 1].kind === 'gap') keep.pop();
-      list = keep;
-    }
-    if (fd || fp || itemView.sort) {
-      list = list.filter((r) => r.kind === 'row');
-      list = list.filter((r) => (!fd || norm(r.x.item).includes(fd)) && (!fp || norm(r.x.part).includes(fp)));
-      if (itemView.sort) list = list.slice().sort((a, b) => {
-        const va = a.x.rate, vb = b.x.rate;
+    } else { // search: every line of that item from all saved bills, then the added-up total
+      saved.forEach((b) => (b.items || []).forEach((x, i) => {
+        if ((!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp))) rows.push({ kind: 'row', b, x, i: i + 1 });
+      }));
+      if (itemView.sort) rows.sort((a, c) => {
+        const va = a.x.rate, vb = c.x.rate;
         if (va == null) return 1; if (vb == null) return -1;
         return itemView.sort === 'asc' ? va - vb : vb - va;
       });
-      $('fCount').textContent = list.length + ' row(s) shown';
-    } else $('fCount').textContent = '';
-    if (itemView.only) $('fCount').textContent = 'Showing only the bill(s) you just converted. Click "Show all" to see every bill.';
+      if (rows.length) rows.push({ kind: 'total', label: 'Total of ' + rows.length + ' line(s)', v: { qty: sumOf(rows, 'qty'), taxable: sumOf(rows, 'taxable'), tax: sumOf(rows, 'tax'), total: sumOf(rows, 'total') } });
+    }
+    const nLines = rows.filter((r) => r.kind === 'row').length;
+    $('fCount').textContent = search ? nLines + ' line(s) found in ' + new Set(rows.filter((r) => r.b && r.kind === 'row').map((r) => r.b.id)).size + ' bill(s)'
+      : itemView.only ? 'Showing only the bill(s) you just converted. Click "Show all" to see every bill.' : '';
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
-    ITEM_HEAD.forEach((h, ci) => {
-      const th = document.createElement('th'); th.textContent = h;
-      if (ITEM_KEYS[ci] === 'rate') {
+    VIEW_COLS.forEach((c) => {
+      const th = document.createElement('th'); th.textContent = c.h;
+      if (c.k === 'rate') {
         const btn = document.createElement('button'); btn.className = 'sortbtn';
         btn.title = 'Sort by price per unit';
-        btn.textContent = itemView.sort === 'asc' ? '\u25B2' : itemView.sort === 'desc' ? '\u25BC' : '\u25B2\u25BC';
-        btn.onclick = () => { itemView.sort = itemView.sort === '' ? 'asc' : itemView.sort === 'asc' ? 'desc' : ''; drawItems(ir, w2); };
+        btn.textContent = itemView.sort === 'asc' ? '▲' : itemView.sort === 'desc' ? '▼' : '▲▼';
+        btn.onclick = () => { itemView.sort = itemView.sort === '' ? 'asc' : itemView.sort === 'asc' ? 'desc' : ''; drawItems(w2); };
         th.appendChild(btn);
       }
       h2.appendChild(th);
     });
-    if (!list.length) { const td = t2.insertRow().insertCell(); td.colSpan = ITEM_HEAD.length; td.textContent = 'No matching items.'; }
-    list.forEach((r) => {
+    if (!rows.length) { const td = t2.insertRow().insertCell(); td.colSpan = VIEW_COLS.length; td.textContent = search ? 'No matching items.' : 'No item lines yet.'; }
+    const edit = (td, v, save) => {
+      td.contentEditable = 'true';
+      td.onblur = () => { const t = td.textContent.trim(); if (t === String(v)) return; save(t); persist(); renderResults(); };
+    };
+    rows.forEach((r) => {
       const tr = t2.insertRow();
-      if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = ITEM_HEAD.length; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
+      if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = VIEW_COLS.length; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
       if (r.kind === 'total') tr.className = 'total';
-      r.cells.forEach((v, ci) => {
-        const td = tr.insertCell(); td.textContent = v;
-        if (ci === ITEM_HEAD.length - 1) td.className = 'joined';
-        const k = ITEM_KEYS[ci];
-        if (r.kind === 'row' && k) {
-          td.contentEditable = 'true';
-          td.onblur = () => {
-            const t = td.textContent.trim();
-            if (t === String(v)) return;
-            r.x[k] = ['qty', 'rate', 'taxable', 'tax', 'total'].includes(k) ? toNum(t) : t;
-            persist(); renderResults();
-          };
+      VIEW_COLS.forEach((c) => {
+        const td = tr.insertCell();
+        if (c.wide) td.className = 'wrapcell';
+        let v = '';
+        if (r.kind === 'row') {
+          v = c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.i);
+          if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
+          else if (c.bill) edit(td, v, (t) => c.bill.set(r.b, t));
+        } else {
+          if (c.k === 'item') v = r.label;
+          else if (c.k && c.m && r.v[c.k] != null) v = c.m(r.v[c.k]);
+          else if (c.bill && r.b) v = c.bill.get(r.b);
+          if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's own totals here
         }
+        td.textContent = v;
       });
     });
     w2.appendChild(t2);
