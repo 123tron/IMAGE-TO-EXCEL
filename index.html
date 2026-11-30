@@ -292,7 +292,7 @@
 
   // ---------- words -> table rows ----------
   function toRows(words) {
-    words = words.filter((w) => w.conf > (w.text.length <= 2 ? 55 : 25) && !/^[|_\-—=~.,:;'"`\\/]+$/.test(w.text));
+    words = words.filter((w) => (w.conf > (w.text.length <= 2 ? 55 : 25) || (w.text.length >= 4 && /[A-Za-z0-9]{3,}/.test(w.text) && (w.text.match(/[A-Za-z0-9]/g) || []).length >= w.text.length * 0.6)) && !/^[|_\-—=~.,:;'"`\\/]+$/.test(w.text));
     if (!words.length) return [];
     const hs = words.map((w) => w.y1 - w.y0).sort((a, b) => a - b);
     const medH = hs[hs.length >> 1] || 10;
@@ -357,8 +357,8 @@
   // ---------- pick invoice fields out of the text ----------
   const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
   const LABELS = [
-    { name: 'Invoice No', re: /\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, dir: 'below', digit: true },
-    { name: 'Invoice Date', re: /\b((inv[a-z]{0,5}|bill)\s*date|date\s*of\s*invoice|dated)\b\s*:?/i, dir: 'right', digit: true },
+    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i], dir: 'below', digit: true },
+    { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*date|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true },
     { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
@@ -428,13 +428,13 @@
     {
       const n0 = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
       const tot0 = n0('Total Amount'), floor = Math.max(n0('Tax Amount') || 0, n0('Taxable Amount') || 0);
-      if (tot0 == null || tot0 <= floor) {
+      { // the grand total is the biggest amount on the "Total" lines (a "Total" line can also hold the taxable value or qty)
         let best = null;
         for (const cs of L) {
           if (!cs.some((c) => /^(grand\s*)?total\s*:?$/i.test(clean(c.text)))) continue;
           for (const c of cs) { const v = fixDec(clean(c.text)).replace(/[₹$€£\s]/g, ''); if (MONEY.test(v)) { const x = toNum(v); if (x > floor && (best == null || x > best)) best = x; } }
         }
-        if (best != null) f['Total Amount'] = String(best);
+        if (best != null && (tot0 == null || best > tot0)) f['Total Amount'] = String(best);
       }
     }
     {
@@ -444,6 +444,16 @@
       if (tot != null && n('Total Amount') != null) f['Total Amount'] = String(tot);
     }
     const all = L.map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
+    if (!f['Tax Amount']) { // "IGST @18% ... 736.20": add up the GST lines under the items
+      let sum = 0, n = 0;
+      for (const cs of L) {
+        const txt = cs.map((c) => c.text).join(' ');
+        if (!/\b(IGST|CGST|SGST|UTGST)\b/i.test(txt) || /taxable|total/i.test(txt)) continue;
+        const ms = cs.map((c) => fixDec(clean(c.text)).replace(/[₹$€£\s]/g, '')).filter((v) => /^\d[\d,]*\.\d{2}$/.test(v));
+        if (ms.length === 1) { sum += toNum(ms[0]); n++; }
+      }
+      if (n) f['Tax Amount'] = String(+sum.toFixed(2));
+    }
     for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '\\s*[:%@]?\\s*(\\d+(?:\\.\\d+)?)\\s*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
     f['Seller'] = seller ? seller[1].trim() : '';
@@ -458,7 +468,10 @@
     if (!f['Seller']) f['Seller'] = top.find((t) => /\b(pvt|private|ltd|limited|llp|inc|gmbh|corporation)\b/i.test(t)) || '';
     if (!f['Seller']) { // the big company name/logo text at the top
       const caps = [];
-      for (const cs of L.slice(0, 8)) for (const c of cs) if (/^[A-Z][A-Z&.\- ]{3,}$/.test(c.text) && !/^(TAX )?INVOICE$/.test(c.text) && !PLACE.test(c.text) && !BUYER.test(c.text)) caps.push(c.text);
+      for (const cs of L.slice(0, 8)) for (const c of cs) {
+        const t = c.text.replace(/^[^A-Za-z]+/, '').replace(/\s*\(?\d{4}\s*-\s*\d{2,4}\)?$/, '').trim(); // "* [MICRO COMPONENTS 2025-26"
+        if (/^[A-Z][A-Z&.\- ]{3,}$/.test(t) && !/^(TAX )?INVOICE$/.test(t) && !/^(DUPLICATE|ORIGINAL|TRIPLICATE|FOR\b)/.test(t) && !PLACE.test(t) && !BUYER.test(t)) caps.push(t);
+      }
       f['Seller'] = caps.slice(0, 2).join(' ');
     }
     if (!f['Seller']) f['Seller'] = top.find((t) => /\b(enterprises?|traders|agencies|industries|electronics?|technologies|systems|devices|couriers?)\b/i.test(t) && !PLACE.test(t)) || '';
@@ -473,7 +486,7 @@
     // Bill To block: lines under the "Bill to" label, same left edge
     f['Bill To Name'] = ''; f['Bill To Address'] = '';
     for (let i = 0; i < L.length && !f['Bill To Name']; i++) for (const c of L[i]) {
-      if (!/\b(bill(ed)?\s*to|buyer|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      if (!/\b(bill(ed)?\s*to|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
       const got = []; let miss = 0;
       for (let j = i + 1; j < L.length && got.length < 10 && miss < 2; j++) {
         const d = L[j].find((x) => Math.abs(x.x0 - c.x0) < H * 4);
@@ -501,7 +514,7 @@
     if (/\b(q'?ty|quantity|qnty)\b/.test(t)) return /\b(ordered|order|b\/?o|back|pending|balance)\b/.test(t) ? 'other' : 'qty';
     if (/\bhsn|sac\b/.test(t)) return 'hsn';
     if (/(amount|total|value|price-\s*[a-z]{3}\b)/.test(t) && !/\bper\b|unit|rate/.test(t)) return 'amount';
-    if (/\b(rate|price|unit\s*(price|cost)|mrp)\b/.test(t)) return 'rate';
+    if (/\b(rate|hate|price|unit\s*(price|cost)|mrp)\b/.test(t)) return 'rate';
     if (/\b(part\s*(no|number|#)|mfr|mpn|cust(omer)?\s*part|model)\b/.test(t)) return 'part';
     if (/(descr|particular|item|product|material|goods|services?\b|manufacturer)/.test(t)) return 'desc';
     if (/^(s\.?\s*no\.?|sl\.?\s*no\.?|si\.?\s*no\.?|sr\.?\s*no\.?|pos|#|no\.?)$/.test(t.trim())) return 'sno';
@@ -544,7 +557,7 @@
       if (x.total == null && x.taxable != null && x.tax != null) x.total = +(x.taxable + x.tax).toFixed(2);
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
-        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part)) && (x.qty != null || x.rate != null));
+        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && /^\d{4,8}$/.test(x.hsn))));
   }
   // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
   function fixTax(taxable, tax, total) {
@@ -588,7 +601,7 @@
       const cols = [];
       for (const x of splitHeads(hcells).map((c) => ({ c, t: colType(c.text) })).filter((x) => x.t)) {
         const o = cols.find((y) => Math.min(y.c.x1, x.c.x1) - Math.max(y.c.x0, x.c.x0) > 0.5 * Math.min(y.c.x1 - y.c.x0, x.c.x1 - x.c.x0));
-        if (!o) cols.push(x); else if (o.t === 'other' && x.t !== 'other') Object.assign(o, x);
+        if (!o) cols.push(x); else if (o.t === 'other' && x.t !== 'other' && !(x.t === 'rate' && /\b(gst|tax|igst|cgst|sgst)\b/i.test(o.c.text))) Object.assign(o, x);
       }
       const types = new Set(cols.map((x) => x.t));
       const money = types.has('amount') || types.has('taxable') || types.has('total');
@@ -624,7 +637,9 @@
           r[t] = r[t] ? r[t] + ' ' + w.text : w.text;
         }
         if (window.__dbgItems) console.log('ROW ' + JSON.stringify(r));
-        ['qty', 'rate', 'taxable', 'amount', 'tax', 'total'].forEach((k) => { if (r[k]) r[k] = fixDec(r[k]); });
+        ['qty', 'rate', 'taxable', 'amount', 'tax', 'total'].forEach((k) => { if (r[k]) r[k] = fixDec(r[k].replace(/§/g, '5')); });
+        // a "18 %" in the rate column is the GST %, not the price: take the price from the next column, or work it out later
+        if (r.rate && /%/.test(r.rate)) { const o = (r.other || '').match(/\d[\d,]*\.\d+/); r.rate = o ? o[0] : ''; }
         fixHsn(r);
         // "15,100" in a rate column is 15.100 (comma used as the decimal point)
         if (r.rate && /^[^\d]*\d+,\d{2,3}[^\d]*$/.test(r.rate.trim())) r.rate = r.rate.replace(',', '.');
@@ -646,7 +661,7 @@
           if (total == null && taxable != null && tax != null) total = +(taxable + tax).toFixed(2);
           if (tax == null && taxable != null && total != null && total >= taxable) tax = +(total - taxable).toFixed(2);
           if (/^[A-Za-z]{1,2}\.?$/.test(pending.desc.trim())) pending.desc = ''; // "No." from a 2-line "Sl / No." heading
-          r.desc = (r.desc || '').replace(/^\d{1,3}[.)]?\s+(?=\S)/, ''); // serial number stuck to the description
+          r.desc = (r.desc || '').replace(/^[\[\]{}|(*#]+\s*/, '').replace(/§(?=\d)/g, '5').replace(/^[\[({|]*\d{1,3}[\]\)}|\/'!.,:;§{]*\s*(?=[A-Za-z0-9])/, (m) => (/[\s\]\)}|\/'!.,:;§{]$/.test(m) ? '' : m)); // serial number stuck to the description
           out.push({ item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
             hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
           pending = { desc: '', part: '' }; blank = 0;
@@ -658,8 +673,8 @@
         } else blank++;
       }
       // drop junk lines (like "[" or a misread Total line): need a real word or a part number
-      const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part))
-        .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null)); // a later line with no qty and no rate is a total line
+      const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || (/^\d{4,8}$/.test(x.hsn) && (x.qty != null || x.taxable != null)))
+        .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null && !/^\d{4,8}$/.test(x.hsn))); // a later line with no qty, rate or HSN is a total line
       if (cleanItems(good).length) return cleanItems(good);
     }
     return [];
@@ -780,8 +795,16 @@
       x.tax = +(x.taxable * gst / 100).toFixed(2); x.total = +(x.taxable + x.tax).toFixed(2);
     });
   }
+  function fillBillTotals(f, list) { // amounts the bill shows only as lines: work them out from the items
+    const num = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
+    const lines = (list || []).filter((x) => x.taxable != null);
+    if (num('Taxable Amount') == null && lines.length) f['Taxable Amount'] = String(+lines.reduce((a, x) => a + x.taxable, 0).toFixed(2));
+    const tx = num('Taxable Amount'), tax = num('Tax Amount');
+    if (num('Total Amount') == null && tx != null && tax != null) f['Total Amount'] = String(Math.round(tx + tax));
+  }
   function saveBill(it) {
     fillItemTax(it.fields, it.items);
+    fillBillTotals(it.fields, it.items);
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
   }
   // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
