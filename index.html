@@ -473,6 +473,11 @@
     }
     const top = L.slice(0, 15).flat().map((c) => clean(c.text)).filter((t) => !BUYER.test(t) && !isLabel(t) && !/invoice/i.test(t));
     if (!f['Seller']) f['Seller'] = top.find((t) => /\b(pvt|private|ltd|limited|llp|inc|gmbh|corporation)\b/i.test(t)) || '';
+    if (!f['Seller']) { // "www.digikey.in": the line that has the same name ("DIGIKEY ELECTRONICS")
+      const dom = all.match(/\bwww\.([a-z0-9-]{4,})\./i);
+      const nm = dom && L.flat().map((c) => clean(c.text)).find((t) => !/www|@|\.(com|in)\b/i.test(t) && t.length <= 50 && t.toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(dom[1].toLowerCase().replace(/-/g, '')));
+      if (nm && !BUYER.test(nm)) f['Seller'] = nm;
+    }
     if (!f['Seller']) { // the big company name/logo text at the top
       const caps = [];
       for (const cs of L.slice(0, 8)) for (const c of cs) {
@@ -499,6 +504,7 @@
     for (let i = 0; i < L.length && !f['Bill To Name']; i++) for (const c of L[i]) {
       const toLab = /^(to|m\/s\.?)\s*:?$/i.test(clean(c.text));
       if (!toLab && !/\b(bill(ed)?\s*to|billing\s*address|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      if (!toLab && clean(c.text).length > 40) continue; // "...the ultimate consignee or end-user(s)": a sentence, not a label
       if (L[i].filter((x) => colType(x.text)).length >= 3) continue; // a table heading like "CONSIGNMENT NO. CONSIGNEE"
       const got = [], junk = []; let miss = 0;
       if (toLab) { // "To: M/s. NANOTRONICS ..." on the same line
@@ -542,6 +548,17 @@
   }
 
   // ---------- pick out the item lines (description, qty, rate, amount) ----------
+  const KV_LINE = /^\W*(CUST|MFG|NS-?PID|M-?PID|C[O0]{2}|LOT\s*QTY|ECCN|HTSUS|DATE\s*CODE|ROHS)\b/i;
+  // DigiKey style "PART: F1957-ND  DESC: VARISTOR ...  NS-PID: V39ZA05P  HTSUS: 8533.40.4000": split into description, part no, HSN
+  function kvItem(x) {
+    const isKv = x.kv; delete x.kv; if (!isKv) return;
+    const t = ' ' + x.item + ' ', KEYS = 'PART|DESC|CUST|MFG|NS-?PID|M-?PID|C[O0]{2}|LOT\\s*QTY|ECCN|HTSUS|DATE\\s*CODE|LOT\\s*CODE|ROHS\\w*';
+    const get = (k) => { const m = t.match(new RegExp('\\b(?:' + k + ')\\s*:?\\s*(.*?)(?=\\s(?:' + KEYS + ')\\b|$)', 'i')); return m ? m[1].trim() : ''; };
+    const desc = get('DESC'), mpn = get('NS-?PID').split(/\s+/)[0], hts = get('HTSUS').replace(/[^\d]/g, '');
+    if (desc) x.item = desc.replace(/\bS(?=MM\b)/, '5'); // "DISC SMM" = 5MM
+    if (mpn) x.part = mpn.toUpperCase().replace(/O/g, '0').replace(/(?<=\d)S(?=[A-Z0-9]*$)/, '5'); else if (!x.part) x.part = get('PART').split(/\s+/)[0];
+    if (!x.hsn && hts.length >= 6) x.hsn = hts.slice(0, 8);
+  }
   const fixDec = (t) => (/\./.test(String(t || '')) ? String(t || '') : String(t || '').replace(/(\d)\s(\d{2})(?!\d)/, '$1.$2'));
   const normMoney = (t) => fixDec(String(t || '').replace(/^[\s:;.,|]+|[\s|]+$/g, '')).replace(/^(rs\.?|₹|t|z|%)\s*(?=\d)/i, '').replace(/[)\]!|,]+$/, '').replace(/[₹$€£\s]/g, '');
   const toNum = (t) => { const m = String(t || '').replace(/^([^.]*?\d{4,}),(\d{3})(?!\d)([^.]*)$/, '$1.$2$3').replace(/[₹$€£,\s]/g, '').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
@@ -551,6 +568,8 @@
     if (/\b(tax|gst|igst)\s*amount|\btax\s*amt/.test(t)) return 'tax';
     if (/\b(gst|tax|igst)\s*(rate|%)|%/.test(t)) return 'other';
     if (/\btotal\s*(value|amount)|\bline\s*total|\bnet\s*(amount|value)|\bext(ended|\.)?\s*(price|amount|value)?\b/.test(t)) return 'total';
+    if (/^shipped$/.test(t.trim())) return 'qty'; // DigiKey: Ordered / Cancelled / Shipped
+    if (/^(ordered|cancelled|canceled|backorder(ed)?)$/.test(t.trim())) return 'other';
     if (/\b(q'?ty|quantity|qnty)\b/.test(t)) return /\b(ordered|order|b\/?o|back|pending|balance)\b/.test(t) ? 'other' : 'qty';
     if (/\bhsn|sac\b/.test(t)) return 'hsn';
     if (/(amount|total|value|price-\s*[a-z]{3}\b)/.test(t) && !/\bper\b|unit|rate/.test(t)) return 'amount';
@@ -641,7 +660,8 @@
       if (!headish(L[i0])) continue;
       // table headings are often on 2-3 lines ("HSN/" over "SAC"): use all heading lines together
       let i = i0; const hcells = [...L[i0]];
-      while (i + 1 < L.length && i - i0 < 3 && headish(L[i + 1])) { i++; hcells.push(...L[i]); }
+      const descLine = (line) => line.some((c) => colType(c.text) === 'desc') && !line.some((c) => /\d{3,}/.test(c.text)); // "Item Number/ Description" under "Ordered Shipped"
+      while (i + 1 < L.length && i - i0 < 3 && (headish(L[i + 1]) || descLine(L[i + 1]))) { i++; hcells.push(...L[i]); }
       const cols = [];
       for (const x of splitHeads(hcells).map((c) => ({ c, t: colType(c.text) })).filter((x) => x.t)) {
         const o = cols.find((y) => Math.min(y.c.x1, x.c.x1) - Math.max(y.c.x0, x.c.x0) > 0.5 * Math.min(y.c.x1 - y.c.x0, x.c.x1 - x.c.x0));
@@ -681,7 +701,9 @@
           r[t] = r[t] ? r[t] + ' ' + w.text : w.text;
         }
         if (window.__dbgItems) console.log('ROW ' + JSON.stringify(r));
+        if (out.length && out[out.length - 1].kv && KV_LINE.test(line)) { out[out.length - 1].item += ' ' + line; continue; } // "MFG : Littelfuse", "LOT QTY: 665" under a DigiKey item
         ['qty', 'rate', 'taxable', 'amount', 'tax', 'total'].forEach((k) => { if (r[k]) r[k] = fixDec(r[k].replace(/§/g, '5')); });
+        if (r.rate && !/\./.test(r.rate)) r.rate = r.rate.replace(/^\s*(\d{1,6})\s(\d{3,6})\s*$/, '$1.$2'); // "14 94685" = 14.94685
         // a "18 %" in the rate column is the GST %, not the price: take the price from the next column, or work it out later
         if (r.rate && /%/.test(r.rate)) { const o = (r.other || '').match(/\d[\d,]*\.\d+/); r.rate = o ? o[0] : ''; }
         if (!r.hsn && r.other && cols.some((x) => /hsn|sac/i.test(x.c.text))) { const m = r.other.match(/^\s*(\d{8}|\d{6}|\d{4})(?=\s|$)/); if (m) { r.hsn = m[1]; r.other = r.other.slice(m[0].length).trim(); } }
@@ -712,7 +734,8 @@
           if (/^[A-Za-z]{1,2}\.?$/.test(pending.desc.trim())) pending.desc = ''; // "No." from a 2-line "Sl / No." heading
           r.desc = (r.desc || '').replace(/^[\[\]{}|(*#]+\s*/, '').replace(/§(?=\d)/g, '5').replace(/^[\[({|]*\d{1,3}[\]\)}|\/'!.,:;§{]*\s*(?=[A-Za-z0-9])/, (m) => (/[\s\]\)}|\/'!.,:;§{]$/.test(m) ? '' : m)); // serial number stuck to the description
           r.desc = (r.desc || '').replace(/\s*@\s*[\d.]*\s*%?\s*$/, '').replace(/\s*\(?\s*serial\s*no.*$/i, '');
-          out.push({ item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
+          const kv = /\b(PART|DESC)\s*:/.test(r.desc || '');
+          out.push({ kv, item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
             hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
           pending = { desc: '', part: '' }; blank = 0;
         } else if ((r.desc || r.part) && !r.qty && !r.taxable && !r.total && !r.amount) {
@@ -727,6 +750,7 @@
           }
         } else blank++;
       }
+      out.forEach(kvItem);
       // drop junk lines (like "[" or a misread Total line): need a real word or a part number
       const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || (/^\d{4,8}$/.test(x.hsn) && (x.qty != null || x.taxable != null)))
         .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null && !/^\d{4,8}$/.test(x.hsn) && (types.has('qty') || types.has('rate')))); // a later line with no qty, rate or HSN is a total line
@@ -1073,7 +1097,7 @@
       if (rows.length) rows.push({ kind: 'gap' });
       rows.push(...its);
       const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
-      const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total'), qty: sumOf(its, 'qty') };
+      const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total') ?? (fv('Taxable Amount') ?? sumOf(its, 'taxable')), qty: sumOf(its, 'qty') };
       rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
     });
     return rows;
