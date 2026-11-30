@@ -1077,7 +1077,7 @@
     { h: 'Serial No' },
     { h: 'Manufacturer Part No', k: 'part' },
     { h: 'Item Description', k: 'item', wide: true },
-    { h: 'Rate / per unit', k: 'rate', m: (v) => money(v) },
+    { h: 'Rate / per unit', k: 'rate', m: (v) => (v == null || v === '' ? '' : Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 ? money(v) : String(Math.round(v * 100000) / 100000)) }, // 14.94685 stays 14.94685
     { h: 'Quantity', k: 'qty', m: (v) => fmt(v) },
     { h: 'Taxable Amount', k: 'taxable', m: (v) => money(v), fk: 'Taxable Amount' },
     { h: 'Tax Amount', k: 'tax', m: (v) => money(v), fk: 'Tax Amount' },
