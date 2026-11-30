@@ -62,9 +62,9 @@ OnUnitActiveSec=2min
 WantedBy=timers.target
 EOF
 systemctl daemon-reload
-systemctl enable -q --now deauto-site-sync.timer
 
 say "Putting the latest files live"
 SITE_ROOT="$SITE_ROOT" /opt/deauto-webpage-sync.sh --force
+systemctl enable -q --now deauto-site-sync.timer
 
 say "Done. Website auto-sync is on. Log: journalctl -u deauto-site-sync"

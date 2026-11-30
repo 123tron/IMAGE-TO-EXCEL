@@ -8,6 +8,9 @@ CLONE=/opt/deauto-webpage
 SUB=deautowebpage_zip
 STATE=/var/lib/deauto-site-sync/last-sha
 mkdir -p "$(dirname "$STATE")"
+# only one copy at a time (the timer and a manual run must not fetch together)
+exec 9>/var/lib/deauto-site-sync/lock
+flock -w 120 9 || { echo "another sync is still running"; exit 0; }
 
 git -C "$CLONE" fetch -q --depth 1 origin main
 git -C "$CLONE" reset -q --hard origin/main
