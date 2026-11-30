@@ -72,10 +72,10 @@
   <div class="card">
     <div id="drop">
       <div style="font-size:34px">&#128228;</div>
-      <div><strong>Click to choose images</strong> or drag &amp; drop them here</div>
-      <div class="hint">JPG, PNG, WEBP, BMP. You can pick many images at once (Desktop, Downloads, anywhere).</div>
+      <div><strong>Click to choose images or PDFs</strong> or drag &amp; drop them here</div>
+      <div class="hint">JPG, PNG, WEBP, BMP or PDF (every PDF page is read as one bill). You can pick many files at once (Desktop, Downloads, anywhere).</div>
     </div>
-    <input type="file" id="fileInput" accept="image/*" multiple>
+    <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf" multiple>
     <div class="files" id="files"></div>
   </div>
 
@@ -122,9 +122,55 @@
   drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
 
+  // ---------- PDF support: every PDF page becomes one image (loaded only when a PDF is chosen) ----------
+  const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
+  let pdfLib = null;
+  function loadPdfLib() {
+    if (pdfLib) return pdfLib;
+    pdfLib = new Promise((ok, bad) => {
+      const sc = document.createElement('script');
+      sc.src = PDFJS + 'pdf.min.js';
+      sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; ok(window.pdfjsLib); };
+      sc.onerror = () => { pdfLib = null; bad(new Error('could not load the PDF reader (check internet)')); };
+      document.head.appendChild(sc);
+    });
+    return pdfLib;
+  }
+  const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+  async function pdfToImages(f) {
+    const lib = await loadPdfLib();
+    const pdf = await lib.getDocument({ data: await f.arrayBuffer() }).promise;
+    const out = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      $('progress').textContent = 'Reading PDF ' + f.name + ': page ' + n + ' of ' + pdf.numPages + '...';
+      const page = await pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: Math.min(4, 2480 / Math.max(base.width, base.height)) }); // about 300 dpi for A4
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      const nm = pdf.numPages > 1 ? f.name.replace(/\.pdf$/i, '') + ' - page ' + n + '.png' : f.name.replace(/\.pdf$/i, '') + '.png';
+      out.push(new File([blob], nm, { type: 'image/png' }));
+    }
+    return out;
+  }
+  let adding = Promise.resolve();
   function addFiles(list) {
+    const files = [...list];
+    adding = adding.then(async () => {
+      const imgs = [];
+      for (const f of files) {
+        if (isPdf(f)) {
+          try { imgs.push(...await pdfToImages(f)); }
+          catch (e) { console.error(e); alert('Could not open PDF ' + f.name + ': ' + (e && e.message ? e.message : e)); }
+        } else if (f.type.startsWith('image/')) imgs.push(f);
+      }
+      addImages(imgs);
+    });
+  }
+  function addImages(list) {
     for (const f of list) {
-      if (!f.type.startsWith('image/')) continue;
       const it = { file: f, url: URL.createObjectURL(f), name: f.name, rotation: 'auto', rows: null };
       const el = document.createElement('div');
       el.className = 'file';
@@ -144,7 +190,7 @@
   }
   function refresh() {
     $('convertBtn').disabled = items.length === 0;
-    if (!busy) $('progress').textContent = items.length ? items.length + ' image(s) ready. Click Convert.' : 'Add one or more images to start.';
+    if (!busy) $('progress').textContent = items.length ? items.length + ' image(s)/page(s) ready. Click Convert.' : 'Add images or PDF files to start.';
   }
 
   // ---------- OCR engine (fully offline, assets embedded in this file) ----------
