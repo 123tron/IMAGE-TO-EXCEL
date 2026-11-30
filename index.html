@@ -375,7 +375,7 @@
     { name: 'Forwarder', re: /\b(forwarder|dispatched\s*through|transporter)\s*:?/i, dir: 'right' },
     { name: 'No. of Cartons', re: /\b(number|no\.?)\s*of\s*(cartons|packages|boxes)\s*:?/i, dir: 'right', digit: true },
   ];
-  const HEADINGS = ['Seller', 'Invoice No', 'Invoice Date', 'Customer No', 'Order No', 'Order Date', 'Bill To Name', 'Bill To Address',
+  const HEADINGS = ['Seller', 'Invoice No', 'Invoice Date', 'Customer No', 'Order No', 'Order Date',
     'GSTIN', 'Sales Agent', 'Taxable Amount', 'IGST %', 'CGST %', 'SGST %', 'Tax Amount', 'Gross Amount', 'TCS %', 'Total Amount',
     'Place of Supply', 'State Code', 'Payment Terms', 'Delivery Terms', 'Forwarder', 'No. of Cartons', 'Page', 'Courier Date', 'Courier Address'];
   // what the Saved bills table and the Invoices sheet show: Invoice No and Order No joined into one column
@@ -948,14 +948,14 @@
       const iws = wb.Sheets['Items'];
       if (iws) {
         const idata = XLSX.utils.sheet_to_json(iws, { header: 1, defval: '', raw: true });
-        const ih = (idata[0] || []).map((h) => String(h).trim()); const col = (h) => ih.indexOf(h);
+        const ih = (idata[0] || []).map((h) => String(h).trim()); const col = (...hs) => { for (const h of hs) if (ih.indexOf(h) >= 0) return ih.indexOf(h); return -1; };
         idata.slice(1).forEach((r) => {
-          const ref = String(r[col('Invoice / Order No')] ?? r[col('Invoice No')] ?? '').trim();
-          if (!ref || /joined\s*total/i.test(ref)) return; // skip blank and total rows
+          const ref = String(r[col('Invoice / Order No', 'Invoice No')] ?? '').trim();
+          if (!ref || /joined\s*total/i.test(ref) || /^invoice\s*total$/i.test(String(r[col('Item Description', 'Item')] ?? '').trim())) return; // skip blank and total rows
           const b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
           if (!b) return;
-          const g = (h) => (col(h) >= 0 ? r[col(h)] : '');
-          b.items.push({ item: String(g('Item') || ''), part: String(g('Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Qty')), rate: toNum(g('Rate')),
+          const g = (...hs) => (col(...hs) >= 0 ? r[col(...hs)] : '');
+          b.items.push({ item: String(g('Item Description', 'Item') || ''), part: String(g('Manufacturer Part No', 'Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Quantity', 'Qty')), rate: toNum(g('Rate / per unit', 'Rate')),
             taxable: toNum(g('Taxable Amount') !== '' ? g('Taxable Amount') : g('Amount')), tax: toNum(g('Tax Amount')), total: toNum(g('Total')) });
         });
       }
@@ -1005,7 +1005,7 @@
         ? 'ERROR: duplicate bill, not added: ' + dups.join(', ') + '. This invoice is already saved.' + (converted ? ' The other ' + converted + ' bill(s) were converted.' : '')
         : 'Finished! Check the details below (click any value to fix it), then download.';
       const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
-      if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now ' + g.length + ' bills, see Joined Total column)').join(', ') + '.';
+      if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now in ' + g.length + ' bills, search it to see every bill)').join(', ') + '.';
       saved.forEach((b) => delete b.fresh);
       itemView.only = justAdded.length ? new Set(justAdded) : null;
       if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis invoice number is already saved.'), 50);
@@ -1064,24 +1064,35 @@
     { h: 'Seller', bill: { get: (b) => b.fields['Seller'] || '', set: (b, v) => { b.fields['Seller'] = v; } }, wide: true },
   ];
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
+  const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
+  function billRows(bills) {
+    const rows = [];
+    bills.forEach((b) => {
+      const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
+      if (!its.length) return;
+      if (rows.length) rows.push({ kind: 'gap' });
+      rows.push(...its);
+      const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
+      const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total'), qty: sumOf(its, 'qty') };
+      rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
+    });
+    return rows;
+  }
+  function cellText(r, c) {
+    if (r.kind === 'gap') return '';
+    if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.i);
+    if (c.k === 'item') return r.label;
+    if (c.k && c.m && r.v[c.k] != null) return c.m(r.v[c.k]);
+    return c.bill && r.b ? c.bill.get(r.b) : '';
+  }
   function drawItems(w2) {
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const fd = norm(itemView.desc), fp = norm(itemView.part);
     const search = !!(fd || fp || itemView.sort);
     const bills = itemView.only && !search ? saved.filter((b) => itemView.only.has(b.id)) : saved;
-    const rows = [];
-    const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
-    if (!search) { // bill by bill: its item lines, then its Invoice Total
-      bills.forEach((b) => {
-        const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
-        if (!its.length) return;
-        if (rows.length) rows.push({ kind: 'gap' });
-        rows.push(...its);
-        const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
-        const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total'), qty: sumOf(its, 'qty') };
-        rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
-      });
-    } else { // search: every line of that item from all saved bills, then the added-up total
+    let rows = [];
+    if (!search) rows = billRows(bills); // bill by bill: its item lines, then its Invoice Total
+    else { // search: every line of that item from all saved bills, then the added-up total
       saved.forEach((b) => (b.items || []).forEach((x, i) => {
         if ((!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp))) rows.push({ kind: 'row', b, x, i: i + 1 });
       }));
@@ -1121,15 +1132,11 @@
       VIEW_COLS.forEach((c) => {
         const td = tr.insertCell();
         if (c.wide) td.className = 'wrapcell';
-        let v = '';
+        const v = cellText(r, c);
         if (r.kind === 'row') {
-          v = c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.i);
           if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
           else if (c.bill) edit(td, v, (t) => c.bill.set(r.b, t));
         } else {
-          if (c.k === 'item') v = r.label;
-          else if (c.k && c.m && r.v[c.k] != null) v = c.m(r.v[c.k]);
-          else if (c.bill && r.b) v = c.bill.get(r.b);
           if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's own totals here
         }
         td.textContent = v;
@@ -1148,11 +1155,12 @@
     }
     return { v, t: 's' };
   }
+  const TEXT_COLS = ['HSN', 'Manufacturer Part No', 'Part No', 'Invoice No', 'Invoice / Order No', 'Customer No', 'State Code'];
   function sheetFrom(rows) {
     const ws = {}; let maxC = 0;
     rows.forEach((r, ri) => r.forEach((v, ci) => {
       if (v === '' || v == null) return;
-      ws[XLSX.utils.encode_cell({ r: ri, c: ci })] = cellValue(String(v));
+      ws[XLSX.utils.encode_cell({ r: ri, c: ci })] = ri > 0 && TEXT_COLS.includes(rows[0][ci]) ? { v: String(v), t: 's' } : cellValue(String(v)); // HSN 85044090 is a code, not 85,044,090
       maxC = Math.max(maxC, ci);
     }));
     ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, rows.length - 1), c: maxC } });
@@ -1215,8 +1223,8 @@
     return out;
   }
   function addSheets(wb, list) {
-    const ir = itemRows(list);
-    if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([ITEM_HEAD].concat(ir.map((r) => r.cells))), 'Items'); // first sheet
+    const ir = billRows(list); // same columns as the page: each bill's lines, then its Invoice Total
+    if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)].concat(ir.map((r) => VIEW_COLS.map((c) => cellText(r, c))))), 'Items'); // first sheet
     XLSX.utils.book_append_sheet(wb, sheetFrom([SHOW].concat(list.map(fieldRow))), 'Invoices');
 
   }
