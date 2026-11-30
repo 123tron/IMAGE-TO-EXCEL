@@ -9,7 +9,9 @@
 set -euo pipefail
 
 BRANCH="${BRANCH:-view-saved-bills}"
-RAW="https://raw.githubusercontent.com/123tron/IMAGE-TO-EXCEL/${BRANCH}"
+# use the exact latest commit, so GitHub's few-minute cache never gives an old file
+SHA=$(curl -fsS -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/123tron/IMAGE-TO-EXCEL/commits/${BRANCH}" || echo "$BRANCH")
+RAW="https://raw.githubusercontent.com/123tron/IMAGE-TO-EXCEL/${SHA}"
 SITE_ROOT="${SITE_ROOT:-/var/www/deauto.in}"
 PORT=8085
 
@@ -84,6 +86,34 @@ else
   nginx -t && systemctl reload nginx
   exit 1
 fi
+
+say "Turning on auto-update (checks GitHub every 2 minutes)"
+curl -fsSL "$RAW/server/autoupdate.sh" -o /opt/image-to-excel/autoupdate.sh
+chmod 755 /opt/image-to-excel/autoupdate.sh
+cat > /etc/systemd/system/image-to-excel-update.service <<EOF
+[Unit]
+Description=Image to Excel: pull the latest version from GitHub
+
+[Service]
+Type=oneshot
+Environment=BRANCH=${BRANCH} SITE_ROOT=${SITE_ROOT}
+ExecStart=/opt/image-to-excel/autoupdate.sh
+EOF
+cat > /etc/systemd/system/image-to-excel-update.timer <<EOF
+[Unit]
+Description=Check GitHub for a new Image to Excel version every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable -q --now image-to-excel-update.timer
+if [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then mkdir -p /var/lib/image-to-excel-update; echo "$SHA" > /var/lib/image-to-excel-update/last-sha; fi
+echo "Auto-update is on. Log: journalctl -u image-to-excel-update"
 
 say "Done"
 URLPATH=${WEB#"$SITE_ROOT"}
