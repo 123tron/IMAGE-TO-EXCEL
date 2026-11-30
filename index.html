@@ -367,7 +367,7 @@
     { name: 'Tax Amount', re: /\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, dir: 'below', num: true },
     { name: 'Gross Amount', re: /\bgross\s*amount\s*:?/i, dir: 'below', num: true },
     { name: 'TCS %', re: /\bTCS\s*%\s*:?/i, dir: 'below', pct: true },
-    { name: 'Total Amount', re: [/\b(grand\s*total|total\s*invoice\s*val\w*|invoice\s*(total|val\w*)|amount\s*incl\.?\s*TCS|amount\s*payable)\s*(\(\w+\))?\s*:?/i, /\b(total\s*amount|net\s*amount)\s*:?/i, /^total\s*:?$/i], dir: 'right', num: true },
+    { name: 'Total Amount', re: [/\b(grand\s*total|total\s*invoices?\s*val\w*|invoice\s*(total|val\w*)|amount\s*incl\.?\s*TCS|amount\s*payable)\s*(\(\w+\))?\s*:?/i, /\b(total\s*amount|net\s*amount)\s*:?/i, /^total\s*:?$/i], dir: 'right', num: true },
     { name: 'Place of Supply', re: /\bplace\s*of\s*supply\s*:?/i, dir: 'right' },
     { name: 'State Code', re: /\bstate\s*code\s*:?/i, dir: 'right', digit: true },
     { name: 'Payment Terms', re: /\b(payment\s*(conditions|terms)|mode\s*\/?\s*terms\s*of\s*payment)\s*:?/i, dir: 'right' },
@@ -407,7 +407,7 @@
       if (val) break;
       outer: for (let i = 0; i < L.length; i++) for (const c of L[i]) {
         const m = c.text.match(re); if (!m) continue;
-        const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.num || MONEY.test(t.replace(/\s/g, ''))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
+        const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.num || MONEY.test(normMoney(t))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
         const near = (x) => overlap(x, c) || (lab.pct && x.x0 < c.x1 + H * 25);
         const rest = clean(c.text.slice(m.index + m[0].length));
         if (ok(rest)) { val = rest; break outer; }
@@ -423,7 +423,7 @@
         if (val) break outer;
       }
       }
-      f[lab.name] = lab.num ? fixDec(val).replace(/[₹$€£\s]/g, '') : val;
+      f[lab.name] = lab.num ? (MONEY.test(normMoney(val)) ? String(toNum(normMoney(val))) : normMoney(val)) : val;
     }
     {
       const n0 = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
@@ -432,7 +432,7 @@
         let best = null;
         for (const cs of L) {
           if (!cs.some((c) => /^(grand\s*)?total\s*:?$/i.test(clean(c.text)))) continue;
-          for (const c of cs) { const v = fixDec(clean(c.text)).replace(/[₹$€£\s]/g, ''); if (MONEY.test(v)) { const x = toNum(v); if (x > floor && (best == null || x > best)) best = x; } }
+          for (const c of cs) { const v = normMoney(c.text); if (MONEY.test(v)) { const x = toNum(v); if (x > floor && (best == null || x > best)) best = x; } }
         }
         if (best != null && (tot0 == null || best > tot0)) f['Total Amount'] = String(best);
       }
@@ -444,17 +444,21 @@
       if (tot != null && n('Total Amount') != null) f['Total Amount'] = String(tot);
     }
     const all = L.map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
-    if (!f['Tax Amount']) { // "IGST @18% ... 736.20": add up the GST lines under the items
-      let sum = 0, n = 0;
+    { // "IGST @18% ... 736.20" / "CGST 340.92" "SGST 340.92": add up the GST lines under the items
+      let sum = 0, n = 0, kind = '';
       for (const cs of L) {
         const txt = cs.map((c) => c.text).join(' ');
-        if (!/\b(IGST|CGST|SGST|UTGST)\b/i.test(txt) || /taxable|total/i.test(txt)) continue;
-        const ms = cs.map((c) => fixDec(clean(c.text)).replace(/[₹$€£\s]/g, '')).filter((v) => /^\d[\d,]*\.\d{2}$/.test(v));
-        if (ms.length === 1) { sum += toNum(ms[0]); n++; }
+        const k = txt.match(/\b(IGST|CGST|SGST|UTGST)\b/i);
+        if (!k || /taxable|total|rate\s+amount/i.test(txt)) continue;
+        const ms = cs.map((c) => normMoney(c.text)).filter((v) => /^\d[\d,]*\.\d{2,3}$/.test(v));
+        if (ms.length === 1) { const v = toNum(ms[0]); sum += v; n++; if (v > 0) kind = kind || (/IGST/i.test(k[1]) ? 'IGST' : 'CGST'); }
       }
-      if (n) f['Tax Amount'] = String(+sum.toFixed(2));
+      f._gstKind = kind;
+      const tx0 = MONEY.test(f['Taxable Amount'] || '') ? toNum(f['Taxable Amount']) : null, tax0 = MONEY.test(f['Tax Amount'] || '') ? toNum(f['Tax Amount']) : null;
+      const fitsRate = (v) => tx0 && [5, 12, 18, 28, 3].some((g) => Math.abs(v / tx0 * 100 - g) <= 0.15);
+      if (n && sum > 0 && (tax0 == null || (!fitsRate(tax0) && fitsRate(sum)) || (tax0 < sum && Math.abs(sum - 2 * tax0) < 0.05))) f['Tax Amount'] = String(+sum.toFixed(2));
     }
-    for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '\\s*[:%@]?\\s*(\\d+(?:\\.\\d+)?)\\s*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
+    for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '[ \\t]*[:%@]?[ \\t]*(\\d+(?:\\.\\d+)?)[ \\t]*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
     f['Seller'] = seller ? seller[1].trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
@@ -478,6 +482,11 @@
     // "DLA-26-27-199 03-10-2026": a date stuck to the invoice number goes to Invoice Date
     const DATE = /\s+(\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})$/;
     for (const k of ['Invoice Date', 'Order Date']) { const t = (f[k] || '').match(/^(\d{1,4}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\s+\d{1,2}[.:]\d{2}/); if (t) f[k] = t[1]; }
+    if (!f['Invoice Date'] && f['Invoice No']) { // "DLA-26-27-199 | 03-10-2026": the date next to the invoice number
+      const row = L.find((cs) => cs.some((c) => clean(c.text) === f['Invoice No']));
+      const d = row && row.map((c) => clean(c.text)).find((t) => /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(t));
+      if (d) f['Invoice Date'] = d;
+    }
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
     const gst = all.toUpperCase().replace(/[\s]/g, ' ').match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/g);
@@ -486,8 +495,15 @@
     // Bill To block: lines under the "Bill to" label, same left edge
     f['Bill To Name'] = ''; f['Bill To Address'] = '';
     for (let i = 0; i < L.length && !f['Bill To Name']; i++) for (const c of L[i]) {
-      if (!/\b(bill(ed)?\s*to|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      const toLab = /^(to|m\/s\.?)\s*:?$/i.test(clean(c.text));
+      if (!toLab && !/\b(bill(ed)?\s*to|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      if (L[i].filter((x) => colType(x.text)).length >= 3) continue; // a table heading like "CONSIGNMENT NO. CONSIGNEE"
       const got = []; let miss = 0;
+      if (toLab) { // "To: M/s. NANOTRONICS ..." on the same line
+        const same = L[i].filter((x) => x.x0 > c.x1 && !/^m\/s\.?$/i.test(clean(x.text))).sort((a, b) => a.x0 - b.x0)[0];
+        if (!same || isLabel(same.text)) continue;
+        got.push(clean(same.text).replace(/^m\/s\.?\s*/i, ''));
+      }
       for (let j = i + 1; j < L.length && got.length < 10 && miss < 2; j++) {
         const d = L[j].find((x) => Math.abs(x.x0 - c.x0) < H * 4);
         if (!d) { miss++; continue; }
@@ -504,7 +520,8 @@
 
   // ---------- pick out the item lines (description, qty, rate, amount) ----------
   const fixDec = (t) => (/\./.test(String(t || '')) ? String(t || '') : String(t || '').replace(/(\d)\s(\d{2})(?!\d)/, '$1.$2'));
-  const toNum = (t) => { const m = String(t || '').replace(/[₹$€£,\s]/g, '').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
+  const normMoney = (t) => fixDec(String(t || '').replace(/^[\s:;.,|]+|[\s|]+$/g, '')).replace(/^(rs\.?|₹|t|z|%)\s*(?=\d)/i, '').replace(/[)\]!|,]+$/, '').replace(/[₹$€£\s]/g, '');
+  const toNum = (t) => { const m = String(t || '').replace(/^([^.]*?\d{4,}),(\d{3})(?!\d)([^.]*)$/, '$1.$2$3').replace(/[₹$€£,\s]/g, '').match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
   function colType(t) {
     t = t.toLowerCase();
     if (/taxable/.test(t)) return 'taxable';
@@ -516,7 +533,9 @@
     if (/(amount|total|value|price-\s*[a-z]{3}\b)/.test(t) && !/\bper\b|unit|rate/.test(t)) return 'amount';
     if (/\b(rate|hate|price|unit\s*(price|cost)|mrp)\b/.test(t)) return 'rate';
     if (/\b(part\s*(no|number|#)|mfr|mpn|cust(omer)?\s*part|model)\b/.test(t)) return 'part';
-    if (/(descr|particular|item|product|material|goods|services?\b|manufacturer)/.test(t)) return 'desc';
+    if (/(descr|particular|item|product|material|goods|services?\b|manufacturer|destination)/.test(t)) return 'desc';
+    if (/\b(consignment|awb|docket|tracking|pod)\b/.test(t)) return 'part';
+    if (/^(date|weight|wt\.?)$/.test(t.trim())) return 'other';
     if (/^(s\.?\s*no\.?|sl\.?\s*no\.?|si\.?\s*no\.?|sr\.?\s*no\.?|pos|#|no\.?)$/.test(t.trim())) return 'sno';
     if (/\b(uom|unit|per|disc|discount|gst|tax|igst|cgst|sgst)\b/.test(t)) return 'other';
     return null;
@@ -543,7 +562,7 @@
       x = Object.assign({}, x);
       ['qty', 'rate', 'taxable', 'tax', 'total', 'amount'].forEach((k) => { if (x[k] === '' || x[k] === undefined) x[k] = null; else if (x[k] != null) x[k] = toNum(x[k]); });
       if (x.taxable == null && x.amount != null) x.taxable = x.amount; // older versions called it "amount"
-      delete x.amount;
+      delete x.amount; delete x.serial;
       x.item = String(x.item || ''); x.part = String(x.part || ''); x.hsn = String(x.hsn || '');
       if (x.qty != null && x.rate != null) {
         const want = x.qty * x.rate;
@@ -557,12 +576,13 @@
       if (x.total == null && x.taxable != null && x.tax != null) x.total = +(x.taxable + x.tax).toFixed(2);
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
-        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && /^\d{4,8}$/.test(x.hsn))));
+        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part)))));
   }
   // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
   function fixTax(taxable, tax, total) {
     if (taxable == null || tax == null || total == null || Math.abs(taxable + tax - total) < 0.02) return [tax, total];
     const fits = (t) => [0.05, 0.12, 0.18, 0.28, 0.03, 0.025, 0.06, 0.09, 0.14].some((r) => Math.abs(taxable * r - t) <= Math.max(0.05, Math.min(1, taxable * r * 0.002)));
+    for (const d of [1000, 100]) if (tax > taxable && fits(tax / d)) { tax = +(tax / d).toFixed(2); if (Math.abs(taxable + tax - total) < 0.05 || total > taxable * 10) total = +(taxable + tax).toFixed(2); return [tax, total]; }
     if (fits(total - taxable)) return [+(total - taxable).toFixed(2), total]; // tax was misread
     if (fits(tax)) return [tax, +(taxable + tax).toFixed(2)]; // total was misread
     return [tax, total];
@@ -642,6 +662,10 @@
         // a "18 %" in the rate column is the GST %, not the price: take the price from the next column, or work it out later
         if (r.rate && /%/.test(r.rate)) { const o = (r.other || '').match(/\d[\d,]*\.\d+/); r.rate = o ? o[0] : ''; }
         fixHsn(r);
+        if (!r.qty && !r.rate && r.other && (r.taxable || r.amount)) {
+          const ns = r.other.split(/\s+/).filter((w) => /^\d[\d,]*(\.\d+)?$/.test(w)).map(toNum), tv = toNum(r.taxable || r.amount);
+          for (let a = 0; a + 1 < ns.length; a++) if (Math.abs(ns[a] * ns[a + 1] - tv) <= Math.max(1, tv * 0.01)) { r.qty = String(ns[a]); r.rate = String(ns[a + 1]); break; }
+        }
         // "15,100" in a rate column is 15.100 (comma used as the decimal point)
         if (r.rate && /^[^\d]*\d+,\d{2,3}[^\d]*$/.test(r.rate.trim())) r.rate = r.rate.replace(',', '.');
         let qty = toNum(r.qty), rate = toNum(r.rate), taxable = toNum(r.taxable), amt = toNum(r.amount), tax = toNum(r.tax), total = toNum(r.total);
@@ -663,6 +687,7 @@
           if (tax == null && taxable != null && total != null && total >= taxable) tax = +(total - taxable).toFixed(2);
           if (/^[A-Za-z]{1,2}\.?$/.test(pending.desc.trim())) pending.desc = ''; // "No." from a 2-line "Sl / No." heading
           r.desc = (r.desc || '').replace(/^[\[\]{}|(*#]+\s*/, '').replace(/§(?=\d)/g, '5').replace(/^[\[({|]*\d{1,3}[\]\)}|\/'!.,:;§{]*\s*(?=[A-Za-z0-9])/, (m) => (/[\s\]\)}|\/'!.,:;§{]$/.test(m) ? '' : m)); // serial number stuck to the description
+          r.desc = (r.desc || '').replace(/\s*@\s*[\d.]*\s*%?\s*$/, '').replace(/\s*\(?\s*serial\s*no.*$/i, '');
           out.push({ item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
             hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
           pending = { desc: '', part: '' }; blank = 0;
@@ -670,12 +695,17 @@
           const last = out[out.length - 1];
           // text lines above the first item (e.g. part number) belong to it; lines below go to the item above
           if (!last) { if (r.desc) pending.desc += ' ' + r.desc; if (r.part) pending.part += ' ' + r.part; }
-          else { if (r.desc) last.item = clean(last.item + ' ' + r.desc); if (r.part) last.part = clean(last.part + ' ' + r.part); }
+          else {
+            const sn = (t) => { t = String(t || '').trim(); return /serial\s*no/i.test(t) || /^[\d\s,.()\-]+\)$/.test(t) || (last.serial && /^[\d\s,.()\-]+$/.test(t)); };
+            if (r.desc && /serial\s*no/i.test(r.desc)) last.serial = true;
+            if (r.desc && !sn(r.desc)) last.item = clean(last.item + ' ' + r.desc);
+            if (r.part && !sn(r.part)) last.part = clean(last.part + ' ' + r.part);
+          }
         } else blank++;
       }
       // drop junk lines (like "[" or a misread Total line): need a real word or a part number
       const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || (/^\d{4,8}$/.test(x.hsn) && (x.qty != null || x.taxable != null)))
-        .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null && !/^\d{4,8}$/.test(x.hsn))); // a later line with no qty, rate or HSN is a total line
+        .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null && !/^\d{4,8}$/.test(x.hsn) && (types.has('qty') || types.has('rate')))); // a later line with no qty, rate or HSN is a total line
       if (cleanItems(good).length) return cleanItems(good);
     }
     return [];
@@ -790,6 +820,12 @@
   // GST % not printed as "IGST @18%": work it out from Total - Taxable (or Tax / Taxable) and snap to a real GST rate
   function fillGstPct(fields, list, text) {
     const pc = (k) => { const m = String(fields[k] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+    if (!fields._gstKind) { // "Supplier State Code: 29" and "Place of Supply: Tamil Nadu-33" are different states = IGST
+      const sc = String(fields['State Code'] || '').match(/\b(\d{2})\b/), ps = String(fields['Place of Supply'] || '').match(/\b(\d{2})\b/);
+      if (sc && ps) fields._gstKind = sc[1] !== ps[1] ? 'IGST' : 'CGST';
+    }
+    if (fields._gstKind === 'IGST' && !pc('IGST %') && pc('CGST %') && pc('CGST %') === pc('SGST %')) { fields['IGST %'] = pc('CGST %') * 2 + '%'; fields['CGST %'] = ''; fields['SGST %'] = ''; }
+    if (fields._gstKind === 'CGST' && pc('IGST %') && !pc('CGST %')) { fields['CGST %'] = pc('IGST %') / 2 + '%'; fields['SGST %'] = pc('IGST %') / 2 + '%'; fields['IGST %'] = ''; }
     if (pc('IGST %') || pc('CGST %') || pc('SGST %')) return;
     const num = (k) => (fields[k] && MONEY.test(fields[k]) ? toNum(fields[k]) : null);
     const lines = (list || []).filter((x) => x.taxable != null);
@@ -798,7 +834,7 @@
     let gst = 0;
     for (const v of [num('Total Amount') != null ? num('Total Amount') - tx : null, num('Tax Amount')]) {
       if (v == null || v <= 0) continue;
-      const p = v / tx * 100, r = [5, 12, 18, 28, 3].find((g) => Math.abs(g - p) <= 0.15);
+      const p = v / tx * 100, r = [5, 12, 18, 28, 3].find((g) => Math.abs(g - p) <= 0.15) || ([2.5, 6, 9, 14].find((g) => Math.abs(g - p) <= 0.1) || 0) * 2;
       if (r) { gst = r; break; }
     }
     if (!gst) return;
@@ -807,7 +843,8 @@
     const states = new Set((String(fields['GSTIN'] || '').match(/\b\d{2}(?=[A-Z]{5}\d{4})/g) || []));
     const pos = String(fields['Place of Supply'] || '').match(/\b(\d{2})\b/);
     let igst;
-    if (states.size > 1) igst = true;
+    if (fields._gstKind) igst = fields._gstKind === 'IGST';
+    else if (states.size > 1) igst = true;
     else if (states.size === 1 && pos) igst = !states.has(pos[1]);
     else if (states.size === 1 && /nanotronics/i.test(t)) igst = !states.has('33'); // your company is in Tamil Nadu (33)
     else igst = /IGST[^\n]{0,40}?[1-9]/i.test(t) || !/CGST/i.test(t);
@@ -829,8 +866,18 @@
     const num = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
     const lines = (list || []).filter((x) => x.taxable != null);
     if (num('Taxable Amount') == null && lines.length) f['Taxable Amount'] = String(+lines.reduce((a, x) => a + x.taxable, 0).toFixed(2));
-    const tx = num('Taxable Amount'), tax = num('Tax Amount');
-    if (num('Total Amount') == null && tx != null && tax != null) f['Total Amount'] = String(Math.round(tx + tax));
+    const tx = num('Taxable Amount');
+    if (lines.length && lines.every((x) => x.tax != null)) { // "1103.8" for 1103.90: trust the item lines when they add up to the same taxable value
+      const st = lines.reduce((a, x) => a + x.taxable, 0), sx = +lines.reduce((a, x) => a + x.tax, 0).toFixed(2), tax0 = num('Tax Amount');
+      if (tx != null && Math.abs(st - tx) < 0.02 && (tax0 == null || (Math.abs(tax0 - sx) >= 0.05 && Math.abs(tax0 - sx) < sx * 0.01))) f['Tax Amount'] = String(sx);
+    }
+    const tax = num('Tax Amount');
+    const tot = num('Total Amount');
+    if (tx != null && tax != null) {
+      const want = tx + tax;
+      if (tot == null || tot <= tx) f['Total Amount'] = String(Math.round(want));
+      else if (Math.abs(tot - want) >= 1 && Math.abs(tot - want) < want * 0.01) f['Total Amount'] = String(+want.toFixed(2));
+    }
   }
   function saveBill(it) {
     fillGstPct(it.fields, it.items, it.text);
