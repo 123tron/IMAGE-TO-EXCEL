@@ -935,6 +935,7 @@
   function saveBill(it) {
     fillGstPct(it.fields, it.items, it.text);
     fillItemTax(it.fields, it.items);
+    if (!/\b(IGST|CGST|SGST|UTGST|GSTIN)\b|\bGST\s*(no|%|@|rate|amount)|\btax\s*(amount|invoice|value)/i.test(it.text || '')) (it.items || []).forEach((x) => { if (x.total == null && x.tax == null && x.taxable != null) x.total = x.taxable; }); // no GST on the bill (DigiKey pre-invoice): Total = Amount
     fillBillTotals(it.fields, it.items);
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
   }
