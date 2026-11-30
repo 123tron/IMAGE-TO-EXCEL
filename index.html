@@ -47,6 +47,7 @@
   .sumbox { background:#fff6d6; border:1px solid #e6cf7a; border-radius:8px; padding:10px 14px; margin:6px 0 12px; font-size:14px; line-height:1.6; }
   details.result summary { cursor:pointer; font-weight:600; font-size:14px; }
   td { border:1px solid #e3e8e5; padding:3px 6px; white-space:nowrap; min-width:30px; }
+  td.wrapcell { white-space:normal; min-width:200px; max-width:280px; line-height:1.35; }
   td:focus { outline:2px solid var(--accent); background:#f0fbf5; }
   .hint { font-size:13px; color:#5b6a62; margin:8px 0 0; }
   .downloads { display:none; }
@@ -377,6 +378,21 @@
   const HEADINGS = ['Seller', 'Invoice No', 'Invoice Date', 'Customer No', 'Order No', 'Order Date', 'Bill To Name', 'Bill To Address',
     'GSTIN', 'Sales Agent', 'Taxable Amount', 'IGST %', 'CGST %', 'SGST %', 'Tax Amount', 'Gross Amount', 'TCS %', 'Total Amount',
     'Place of Supply', 'State Code', 'Payment Terms', 'Delivery Terms', 'Forwarder', 'No. of Cartons', 'Page', 'Courier Date', 'Courier Address'];
+  // what the Saved bills table and the Invoices sheet show: Invoice No and Order No joined into one column
+  const REF = 'Invoice / Order No';
+  const SHOW = HEADINGS.filter((h) => h !== 'Order No').map((h) => (h === 'Invoice No' ? REF : h));
+  const WIDE = ['Bill To Name', 'Bill To Address', 'Seller', 'Courier Address'];
+  function getField(f, h) {
+    if (h !== REF) return f[h] || '';
+    const a = String(f['Invoice No'] || '').trim(), b = String(f['Order No'] || '').trim();
+    return a && b && a !== b ? a + ' / ' + b : a || b;
+  }
+  function setField(f, h, v) {
+    if (h !== REF) { f[h] = v; return; }
+    const parts = String(v).split(' / ');
+    if (!String(f['Invoice No'] || '').trim() && String(f['Order No'] || '').trim() && parts.length === 1) { f['Order No'] = v; return; }
+    f['Invoice No'] = parts[0].trim(); if (parts.length > 1) f['Order No'] = parts.slice(1).join(' / ').trim();
+  }
   // anything that looks like a heading/label rather than a value
   const isLabel = (t) => LABELS.some((l) => [].concat(l.re).some((re) => re.test(t))) || /:\s*$/.test(t) ||
     (/^(po|p\.o\.?|order|invoice|inv|bill|due|ship|gstin|gst|pan|date|dated|no\.?|number|ref|reference|references|buyer|consignee|total|qty|quantity|rate|amount|hsn|description|phone|mobile|email|address|dispatch|despatch|delivery|destination|vehicle|e-?way|terms|mode|supplier|state|cin|irn|ack)\b/i.test(t) && t.split(/\s+/).length <= 4 && !/\d{3,}/.test(t));
@@ -740,7 +756,7 @@
       let n = 0, dup = 0; const added = [];
       data.slice(1).forEach((r) => {
         if (!r.some((v) => String(v).trim())) return;
-        const fields = {}; head.forEach((h, i) => { fields[h] = String(r[i] == null ? '' : r[i]); });
+        const fields = {}; head.forEach((h, i) => { const v = String(r[i] == null ? '' : r[i]); if (h === REF) { if (v) setField(fields, REF, v); } else if (v || !(h in fields)) fields[h] = v; });
         if (invKey(fields).length >= 3 ? saved.some((b) => invKey(b.fields) === invKey(fields)) : saved.some((b) => b.name === fields['Image'])) { dup++; return; }
         const nb = { id: rid(), name: fields['Invoice No'] || fields['Order No'] || ('Row ' + (n + 1)), fields, items: [] }; saved.push(nb); added.push(nb); n++;
       });
@@ -827,12 +843,13 @@
     const wrap = document.createElement('div'); wrap.className = 'tablewrap';
     const tb = document.createElement('table');
     const hr = tb.insertRow(); hr.className = 'head';
-    HEADINGS.forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
+    SHOW.forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
     saved.forEach((it) => {
       const tr = tb.insertRow();
-      HEADINGS.forEach((h) => {
-        const td = tr.insertCell(); td.textContent = it.fields[h] || '';
-        if (h !== 'Image') { td.contentEditable = 'true'; td.oninput = () => { it.fields[h] = td.textContent; persist(); }; }
+      SHOW.forEach((h) => {
+        const td = tr.insertCell(); td.textContent = getField(it.fields, h);
+        if (WIDE.includes(h)) td.className = 'wrapcell';
+        if (h !== 'Image') { td.contentEditable = 'true'; td.oninput = () => { setField(it.fields, h, td.textContent); persist(); }; }
       });
     });
     wrap.appendChild(tb); card.appendChild(wrap);
@@ -940,13 +957,13 @@
     }));
     ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, rows.length - 1), c: maxC } });
     const widths = [];
-    rows.forEach((r) => r.forEach((v, ci) => { widths[ci] = Math.max(widths[ci] || 6, Math.min(50, String(v || '').length + 2)); }));
+    rows.forEach((r) => r.forEach((v, ci) => { widths[ci] = Math.max(widths[ci] || 6, Math.min(WIDE.includes(rows[0][ci]) ? 35 : 50, String(v || '').length + 2)); }));
     ws['!cols'] = widths.map((w) => ({ wch: w }));
     return ws;
   }
   const baseName = (n) => n.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_');
 
-  const fieldRow = (it) => HEADINGS.map((h) => it.fields[h] || '');
+  const fieldRow = (it) => SHOW.map((h) => getField(it.fields, h));
   const ITEM_HEAD = ['Item', 'Invoice / Order No', 'Date', 'Qty', 'Rate', 'Taxable Amount', 'Tax Amount', 'Total', 'Part No', 'HSN', 'Seller', 'Joined Total'];
   const ITEM_KEYS = ['item', null, null, 'qty', 'rate', 'taxable', 'tax', 'total', 'part', 'hsn', null, null];
   // photos often misread look-alike letters (O/0, S/5, I/1, B/8, Z/2), so compare part numbers loosely
@@ -1000,7 +1017,7 @@
   function addSheets(wb, list) {
     const ir = itemRows(list);
     if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([ITEM_HEAD].concat(ir.map((r) => r.cells))), 'Items'); // first sheet
-    XLSX.utils.book_append_sheet(wb, sheetFrom([HEADINGS].concat(list.map(fieldRow))), 'Invoices');
+    XLSX.utils.book_append_sheet(wb, sheetFrom([SHOW].concat(list.map(fieldRow))), 'Invoices');
 
   }
   $('indivBtn').onclick = async () => {
