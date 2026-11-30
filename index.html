@@ -1081,9 +1081,11 @@
   function cellText(r, c) {
     if (r.kind === 'gap') return '';
     if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.i);
-    if (c.k === 'item') return r.label;
-    if (c.k && c.m && r.v[c.k] != null) return c.m(r.v[c.k]);
-    return c.bill && r.b ? c.bill.get(r.b) : '';
+    // total line: only "Invoice Total" and the amount, at the right end
+    const ci = VIEW_COLS.indexOf(c);
+    if (ci === VIEW_COLS.length - 1) return r.v.total != null ? money(r.v.total) : '';
+    if (ci === VIEW_COLS.length - 2) return r.label;
+    return '';
   }
   function drawItems(w2) {
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1137,7 +1139,7 @@
           if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
           else if (c.bill) edit(td, v, (t) => c.bill.set(r.b, t));
         } else {
-          if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's own totals here
+          if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); // fix the bill's total here
         }
         td.textContent = v;
       });
