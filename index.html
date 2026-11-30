@@ -562,13 +562,14 @@
   // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
   function fixTax(taxable, tax, total) {
     if (taxable == null || tax == null || total == null || Math.abs(taxable + tax - total) < 0.02) return [tax, total];
-    const fits = (t) => [0.05, 0.12, 0.18, 0.28, 0.03, 0.025, 0.06, 0.09, 0.14].some((r) => Math.abs(taxable * r - t) <= 0.05);
+    const fits = (t) => [0.05, 0.12, 0.18, 0.28, 0.03, 0.025, 0.06, 0.09, 0.14].some((r) => Math.abs(taxable * r - t) <= Math.max(0.05, Math.min(1, taxable * r * 0.002)));
     if (fits(total - taxable)) return [+(total - taxable).toFixed(2), total]; // tax was misread
     if (fits(tax)) return [tax, +(taxable + tax).toFixed(2)]; // total was misread
     return [tax, total];
   }
   // OCR often glues HSN and rate together ("85446037.88" = HSN 854460 + rate 37.88) or splits the HSN ("85461 000")
   function fixHsn(r) {
+    if (r.hsn) r.hsn = r.hsn.replace(/^[^\d]*[A-Za-z][^\d]*(?=\d{4})/, ''); // "Cashino 84732900": words that spilled into the HSN column
     if (r.hsn) {
       const m = r.hsn.match(/^\s*(\d{2,8})\s+(\d{1,6})(?=\s|$)/);
       if (m && [4, 6, 8].includes((m[1] + m[2]).length)) r.hsn = (m[1] + m[2]) + r.hsn.slice(m[0].length);
@@ -786,6 +787,35 @@
     refreshSavedInfo();
   }
   // items with no tax on the line: use the bill's GST % (CGST + SGST, or IGST) to fill Tax Amount and Total
+  // GST % not printed as "IGST @18%": work it out from Total - Taxable (or Tax / Taxable) and snap to a real GST rate
+  function fillGstPct(fields, list, text) {
+    const pc = (k) => { const m = String(fields[k] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+    if (pc('IGST %') || pc('CGST %') || pc('SGST %')) return;
+    const num = (k) => (fields[k] && MONEY.test(fields[k]) ? toNum(fields[k]) : null);
+    const lines = (list || []).filter((x) => x.taxable != null);
+    const tx = num('Taxable Amount') != null ? num('Taxable Amount') : (lines.length ? lines.reduce((a, x) => a + x.taxable, 0) : null);
+    if (!tx) return;
+    let gst = 0;
+    for (const v of [num('Total Amount') != null ? num('Total Amount') - tx : null, num('Tax Amount')]) {
+      if (v == null || v <= 0) continue;
+      const p = v / tx * 100, r = [5, 12, 18, 28, 3].find((g) => Math.abs(g - p) <= 0.15);
+      if (r) { gst = r; break; }
+    }
+    if (!gst) return;
+    // seller and buyer in different states = IGST, same state = CGST + SGST (state = first 2 digits of the GSTIN)
+    const t = String(text || '');
+    const states = new Set((String(fields['GSTIN'] || '').match(/\b\d{2}(?=[A-Z]{5}\d{4})/g) || []));
+    const pos = String(fields['Place of Supply'] || '').match(/\b(\d{2})\b/);
+    let igst;
+    if (states.size > 1) igst = true;
+    else if (states.size === 1 && pos) igst = !states.has(pos[1]);
+    else if (states.size === 1 && /nanotronics/i.test(t)) igst = !states.has('33'); // your company is in Tamil Nadu (33)
+    else igst = /IGST[^\n]{0,40}?[1-9]/i.test(t) || !/CGST/i.test(t);
+    if (igst) fields['IGST %'] = gst + '%'; else { fields['CGST %'] = gst / 2 + '%'; fields['SGST %'] = gst / 2 + '%'; }
+    // the Tax Amount must fit the rate (a misread like 3240 for 3333.60)
+    const want = +(tx * gst / 100).toFixed(2), tax = num('Tax Amount');
+    if (tax == null || Math.abs(tax - want) > Math.max(1, want * 0.005)) fields['Tax Amount'] = String(want);
+  }
   function fillItemTax(fields, list) {
     const pc = (k) => { const m = String(fields[k] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
     const gst = pc('IGST %') || (pc('CGST %') + pc('SGST %'));
@@ -803,6 +833,7 @@
     if (num('Total Amount') == null && tx != null && tax != null) f['Total Amount'] = String(Math.round(tx + tax));
   }
   function saveBill(it) {
+    fillGstPct(it.fields, it.items, it.text);
     fillItemTax(it.fields, it.items);
     fillBillTotals(it.fields, it.items);
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
