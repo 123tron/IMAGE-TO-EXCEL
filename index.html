@@ -50,12 +50,23 @@
   td:focus { outline:2px solid var(--accent); background:#f0fbf5; }
   .hint { font-size:13px; color:#5b6a62; margin:8px 0 0; }
   .downloads { display:none; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; }
+  #viewBtn { background:#fff; color:var(--accent); border:none; border-radius:8px; padding:10px 20px; font-size:15px; font-weight:700; cursor:pointer; white-space:nowrap; }
+  #viewBtn:disabled { opacity:.6; cursor:wait; }
+  #syncInfo { font-size:12px; opacity:.9; margin-top:4px; text-align:right; }
+  #syncInfo.bad { color:#ffd2cc; font-weight:600; }
 </style>
 </head>
 <body>
 <header>
+  <div>
   <h1>Image to Excel</h1>
   <p>Upload invoice / table photos, click Convert, then download Excel. Your images stay on this computer. Needs internet the first time to load the text reader.</p>
+  </div>
+  <div>
+    <button id="viewBtn" title="Show every saved bill from the server, on any computer">&#128065; View saved bills</button>
+    <div id="syncInfo">Connecting to server...</div>
+  </div>
 </header>
 <main>
   <div class="card">
@@ -86,7 +97,7 @@
       <button id="importBtn" class="small">Add an old Joined Excel file</button>
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
-    <p class="hint"><b>Individual</b> = one Excel file per image (3 images gives 3 files). <b>Joined</b> = one Excel file, same headings on top, one row per bill. Joined keeps <b>every bill you have converted</b>, even after you close the page, so each new bill is added as the next row. Use "Clear saved bills" when you want to start a fresh Excel.</p>
+    <p class="hint"><b>Individual</b> = one Excel file per image (3 images gives 3 files). <b>Joined</b> = one Excel file, same headings on top, one row per bill. Joined keeps <b>every bill anyone has converted</b> (saved on the server, so it is the same on every computer), so each new bill is added as the next row. Use "Clear saved bills" when you want to start a fresh Excel.</p>
     <p class="hint">Each Excel file has two sheets: <b>Invoices</b> (Invoice No, Date, amounts, one row per bill) and <b>Items</b> (first sheet: every item line; if the same item is in more than one bill, even bills converted on different days, its rows come one under another and the last column <b>Joined Total</b> adds up the Total amount of that item from all bills so far). Click any value below to fix it before downloading.</p>
   </div>
 
@@ -548,16 +559,87 @@
     return [];
   }
 
-  // ---------- saved bills (kept in this browser so Joined keeps adding up) ----------
+  // ---------- saved bills (stored on the server, so every computer sees the same list; this browser keeps a copy) ----------
   const KEY = 'imageToExcel.savedBills.v1';
+  const SYNCED_KEY = 'imageToExcel.serverSynced.v1';
+  const API = 'api/bills';
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { saved = []; }
   saved.forEach((b) => { b.items = cleanItems(b.items); }); // also repairs bills saved by older versions of this page
-  function persist() {
-    try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, size: b.size, fields: b.fields, items: b.items || [] })))); }
+  const slim = (list) => list.map((b) => ({ name: b.name, size: b.size, fields: b.fields, items: b.items || [] }));
+  let rev = 0, online = false, pushTimer = null, pushing = false, pushAgain = false, forceNext = false;
+  function setSync(t, bad) { const el = $('syncInfo'); el.textContent = t; el.classList.toggle('bad', !!bad); }
+  async function fetchServer() {
+    const r = await fetch(API, { cache: 'no-store' });
+    if (!r.ok) throw new Error('server said ' + r.status);
+    const d = await r.json();
+    d.bills.forEach((b) => { b.items = cleanItems(b.items); });
+    return d;
+  }
+  const billKey = (b) => (invKey(b.fields).length >= 3 ? 'I:' + invKey(b.fields) : 'N:' + b.name + ':' + (b.size || ''));
+  function mergeIn(serverBills) { // keep everything on the server, then add bills only this browser has
+    const have = new Set(serverBills.map(billKey));
+    saved = serverBills.concat(saved.filter((b) => !have.has(billKey(b))));
+  }
+  function schedulePush(force) {
+    if (force) forceNext = true;
+    if (!online) return;
+    clearTimeout(pushTimer); pushTimer = setTimeout(pushNow, 500);
+  }
+  async function pushNow() {
+    if (pushing) { pushAgain = true; return; }
+    pushing = true; setSync('Saving to server...');
+    const force = forceNext; forceNext = false;
+    try {
+      const r = await fetch(API, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rev, force, bills: slim(saved) }) });
+      if (r.status === 409) { // someone else saved first: take their bills, add ours, try again
+        const d = await r.json(); d.bills.forEach((b) => { b.items = cleanItems(b.items); });
+        rev = d.rev; mergeIn(d.bills); saveLocal(); renderResults(); pushAgain = true;
+      } else if (r.ok) {
+        rev = (await r.json()).rev; localStorage.setItem(SYNCED_KEY, '1');
+        setSync('Saved on server: ' + saved.length + ' bill(s)');
+      } else throw new Error('server said ' + r.status);
+    } catch (e) {
+      setSync('Not saved on server (' + e.message + '). Kept in this browser.', true);
+    } finally {
+      pushing = false;
+      if (pushAgain) { pushAgain = false; pushNow(); }
+    }
+  }
+  async function connect(showAll) {
+    const btn = $('viewBtn'); btn.disabled = true;
+    try {
+      const d = await fetchServer();
+      rev = d.rev;
+      const firstTime = !online && !localStorage.getItem(SYNCED_KEY);
+      online = true;
+      if (firstTime) mergeIn(d.bills); // first visit: upload bills saved in this browser before the server existed
+      else saved = d.bills;            // otherwise the server list is the truth
+      saveLocal();
+      setSync('Server: ' + saved.length + ' saved bill(s)');
+      if (firstTime && saved.length > d.bills.length) pushNow();
+      return true;
+    } catch (e) {
+      online = false;
+      setSync('Server not reachable. Showing bills saved in this browser only.', true);
+      return false;
+    } finally {
+      btn.disabled = false;
+      if (showAll || saved.length) { refreshSavedInfo(); renderResults(); }
+    }
+  }
+  function saveLocal() {
+    try { localStorage.setItem(KEY, JSON.stringify(slim(saved))); }
     catch (e) { try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, fields: b.fields, items: [] })))); } catch (e2) {} }
+  }
+  function refreshSavedInfo() {
     $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> (these all go into Download Joined)';
     $('downloads').style.display = saved.length || items.some((x) => x.rows) ? 'block' : 'none';
+  }
+  function persist(force) {
+    saveLocal();
+    schedulePush(force);
+    refreshSavedInfo();
   }
   function saveBill(it) {
     saved.push({ name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
@@ -574,7 +656,7 @@
   $('clearBtn').onclick = () => {
     if (!saved.length) return;
     if (!confirm('Remove all ' + saved.length + ' saved bills and their items? The Items table and totals start again from zero. (Excel files you already downloaded are not touched.)')) return;
-    saved = []; persist(); renderResults();
+    saved = []; persist(true); renderResults();
     $('progress').textContent = 'All saved bills and items cleared. Upload bills and click Convert to start again.';
   };
   $('importBtn').onclick = () => $('importInput').click();
@@ -866,8 +948,18 @@
     addSheets(wb, saved);
     XLSX.writeFile(wb, 'joined_' + saved.length + '_bills.xlsx');
   };
-  persist();
-  if (saved.length) { renderResults(); $('progress').textContent = saved.length + ' bill(s) saved from before. Add more images and click Convert to add them.'; }
+  refreshSavedInfo();
+  if (saved.length) renderResults();
+  $('viewBtn').onclick = async () => {
+    setSync('Loading from server...');
+    await connect(true);
+    if (!saved.length) { $('progress').textContent = 'No saved bills yet. Upload bills and click Convert.'; return; }
+    $('progress').textContent = 'Showing all ' + saved.length + ' saved bill(s).';
+    $('results').scrollIntoView({ behavior: 'smooth' });
+  };
+  connect(false).then(() => {
+    if (saved.length) $('progress').textContent = saved.length + ' bill(s) saved from before. Add more images and click Convert to add them.';
+  });
 })();
 </script>
 </body>
