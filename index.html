@@ -363,7 +363,7 @@
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
     { name: 'Sales Agent', re: /\bsales\s*(agent|person|executive)\s*:?/i, dir: 'below' },
-    { name: 'Taxable Amount', re: /\b(taxable\s*(amount|value)|sub\s*-?\s*total)\s*:?/i, dir: 'below', num: true },
+    { name: 'Taxable Amount', re: [/\btaxable\s*(amount|value)\s*:?/i, /\bsub\s*-?\s*total\s*:?/i], dir: 'below', num: true },
     { name: 'Tax Amount', re: /\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, dir: 'below', num: true },
     { name: 'Gross Amount', re: /\bgross\s*amount\s*:?/i, dir: 'below', num: true },
     { name: 'TCS %', re: /\bTCS\s*%\s*:?/i, dir: 'below', pct: true },
@@ -397,6 +397,8 @@
   const isLabel = (t) => LABELS.some((l) => [].concat(l.re).some((re) => re.test(t))) || /:\s*$/.test(t) ||
     (/^(po|p\.o\.?|order|invoice|inv|bill|due|ship|gstin|gst|pan|date|dated|no\.?|number|ref|reference|references|buyer|consignee|total|qty|quantity|rate|amount|hsn|description|phone|mobile|email|address|dispatch|despatch|delivery|destination|vehicle|e-?way|terms|mode|supplier|state|cin|irn|ack)\b/i.test(t) && t.split(/\s+/).length <= 4 && !/\d{3,}/.test(t));
   const clean = (t) => (t || '').replace(/^[\s:;.,|]+|[\s|]+$/g, '');
+  const OWN_PAN = /AXQPP3612E/; // your own company's PAN (Nanotronics): its GSTIN is the buyer's, never the seller's
+  const BT_JUNK = /^(gst(in)?|gst\s*no|pan|state|place\s*of\s*supply|ph(one)?|mob(ile)?|tel|e-?mail|contact|cin|kind\s*attn|p\.?\s?o\.?\s*(no|date))\b/i;
 
   function extractFields(rows) {
     const L = rows.cells || [], H = rows.medH || 10, f = {};
@@ -419,7 +421,8 @@
           }
           return '';
         };
-        val = lab.dir === 'right' ? (right() || below()) : (below() || right());
+        const close = () => { const r = L[i].filter((d) => d.x0 > c.x1).sort((a, b) => a.x0 - b.x0)[0]; return r && r.x0 - c.x1 < H * 6 && ok(clean(r.text)) ? clean(r.text) : ''; };
+        val = lab.dir === 'right' ? (right() || below()) : (close() || below() || right());
         if (val) break outer;
       }
       }
@@ -460,7 +463,7 @@
     }
     for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '[ \\t]*[:%@]?[ \\t]*(\\d+(?:\\.\\d+)?)[ \\t]*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
-    f['Seller'] = seller ? seller[1].trim() : '';
+    f['Seller'] = seller ? seller[1].replace(/\s+(\(?I\)?\s*)?(pr|p)?ivate\s+(limited|ltd)\b/i, ' Private $3').replace(/\s{2,}/g, ' ').trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
     const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
     if (seller && BUYER.test(seller[1])) f['Seller'] = '';
@@ -484,21 +487,20 @@
     for (const k of ['Invoice Date', 'Order Date']) { const t = (f[k] || '').match(/^(\d{1,4}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\s+\d{1,2}[.:]\d{2}/); if (t) f[k] = t[1]; }
     if (!f['Invoice Date'] && f['Invoice No']) { // "DLA-26-27-199 | 03-10-2026": the date next to the invoice number
       const row = L.find((cs) => cs.some((c) => clean(c.text) === f['Invoice No']));
-      const d = row && row.map((c) => clean(c.text)).find((t) => /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(t));
+      const unslash = (t) => { const m = t.match(/^(\d{2})[1lI|](\d{2})[1lI|](20\d{2})$/); return m && +m[1] >= 1 && +m[1] <= 31 && +m[2] >= 1 && +m[2] <= 12 ? m[1] + '/' + m[2] + '/' + m[3] : t; };
+      const d = row && row.map((c) => unslash(clean(c.text))).find((t) => /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(t));
       if (d) f['Invoice Date'] = d;
     }
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
-    const gst = all.toUpperCase().replace(/[\s]/g, ' ').match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/g);
-    f['GSTIN'] = gst ? Array.from(new Set(gst)).join(', ') : '';
     const pg = all.match(/\bpage\s*\d+\s*of\s*\d+/i); f['Page'] = pg ? pg[0] : '';
     // Bill To block: lines under the "Bill to" label, same left edge
     f['Bill To Name'] = ''; f['Bill To Address'] = '';
     for (let i = 0; i < L.length && !f['Bill To Name']; i++) for (const c of L[i]) {
       const toLab = /^(to|m\/s\.?)\s*:?$/i.test(clean(c.text));
-      if (!toLab && !/\b(bill(ed)?\s*to|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
+      if (!toLab && !/\b(bill(ed)?\s*to|billing\s*address|buyer(?!'?s?\s*(order|ref))|sold\s*to|consignee|ship\s*to|customer\s*name)\b/i.test(c.text)) continue;
       if (L[i].filter((x) => colType(x.text)).length >= 3) continue; // a table heading like "CONSIGNMENT NO. CONSIGNEE"
-      const got = []; let miss = 0;
+      const got = [], junk = []; let miss = 0;
       if (toLab) { // "To: M/s. NANOTRONICS ..." on the same line
         const same = L[i].filter((x) => x.x0 > c.x1 && !/^m\/s\.?$/i.test(clean(x.text))).sort((a, b) => a.x0 - b.x0)[0];
         if (!same || isLabel(same.text)) continue;
@@ -508,12 +510,33 @@
         const d = L[j].find((x) => Math.abs(x.x0 - c.x0) < H * 4);
         if (!d) { miss++; continue; }
         miss = 0;
+        const dt = clean(d.text);
+        if (BT_JUNK.test(dt)) { junk.push(dt); break; } // "GST No : 33AX...", "PAN No", "State : Tamil Nadu": the address ended
         if (isLabel(d.text) || /invoice/i.test(d.text) || /\b(s\.?\s*no|sl\.?\s*no|description|particulars|q'?ty|quantity)\b/i.test(L[j].map((x) => x.text).join(' '))) break;
-        got.push(clean(d.text).replace(/,+$/, ''));
+        // bare GSTIN / PAN / date / order no under the address (their labels are in another column): not part of the address
+        if (/^[0-9]{2}[A-Z0-9]{11,14}$/i.test(dt.replace(/\s/g, '')) && /[A-Z]/i.test(dt) || /^[A-Z]{5}\d{4}[A-Z]$/i.test(dt) || /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(dt) ||
+            (dt && [f['Order No'], f['Invoice No'], f['Customer No']].includes(dt))) { junk.push(dt); continue; }
+        const a1 = dt.replace(/[,\s]*\b(ph|phone|mob|mobile|tel|e-?mail)\b\.?\s*:?.*$/i, '').replace(/,+$/, '').replace(/^(.*[a-z])\s*-\s*\d{2}$/i, '$1');
+        if (a1) got.push(a1); else junk.push(dt);
         if (/^(india|usa|uk|germany|china|uae|singapore)$/i.test(clean(d.text))) break;
       }
-      if (got.length) { f['Bill To Name'] = got[0]; f['Bill To Address'] = got.slice(1).join(', '); }
+      // "Nanotronics ..." above a "Billing Address" label: the name is on the line above, the lines below are the address
+      const up = /address/i.test(c.text) && !toLab && i > 0 && L[i - 1].find((x) => Math.abs(x.x0 - c.x0) < H * 4);
+      if (up && !isLabel(up.text) && !/\d{3,}/.test(up.text) && /[a-z]/i.test(up.text)) got.unshift(clean(up.text));
+      if (got.length) { f['Bill To Name'] = got[0]; f['Bill To Address'] = got.slice(1).join(', ').replace(/,\s*,+/g, ','); }
+      f._buyerText = got.concat(junk).join(' ');
       break;
+    }
+    { // GSTIN = the seller's GSTIN only; the buyer's (in the Bill To block, or your own) is kept aside
+      const GRE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/g, up = (t) => String(t || '').toUpperCase();
+      const all1 = Array.from(new Set(up(all).match(GRE) || []));
+      const buyer = new Set((up(f._buyerText).match(GRE) || []).concat(all1.filter((g) => OWN_PAN.test(g))));
+      const sl = L.find((cs) => /\b(seller|supplier)\b/i.test(cs.map((x) => x.text).join(' ')) && new RegExp(GRE.source).test(up(cs.map((x) => x.text).join(' '))));
+      const sg = sl ? (up(sl.map((x) => x.text).join(' ')).match(GRE) || []).filter((g) => !buyer.has(g)) : [];
+      const rest = all1.filter((g) => !buyer.has(g));
+      f['GSTIN'] = (sg.length ? sg : rest).join(', ');
+      f._buyerGstin = all1.filter((g) => buyer.has(g)).join(', ');
+      delete f._buyerText;
     }
     return f;
   }
@@ -661,6 +684,7 @@
         ['qty', 'rate', 'taxable', 'amount', 'tax', 'total'].forEach((k) => { if (r[k]) r[k] = fixDec(r[k].replace(/§/g, '5')); });
         // a "18 %" in the rate column is the GST %, not the price: take the price from the next column, or work it out later
         if (r.rate && /%/.test(r.rate)) { const o = (r.other || '').match(/\d[\d,]*\.\d+/); r.rate = o ? o[0] : ''; }
+        if (!r.hsn && r.other && cols.some((x) => /hsn|sac/i.test(x.c.text))) { const m = r.other.match(/^\s*(\d{8}|\d{6}|\d{4})(?=\s|$)/); if (m) { r.hsn = m[1]; r.other = r.other.slice(m[0].length).trim(); } }
         fixHsn(r);
         if (!r.qty && !r.rate && r.other && (r.taxable || r.amount)) {
           const ns = r.other.split(/\s+/).filter((w) => /^\d[\d,]*(\.\d+)?$/.test(w)).map(toNum), tv = toNum(r.taxable || r.amount);
@@ -831,16 +855,19 @@
     const lines = (list || []).filter((x) => x.taxable != null);
     const tx = num('Taxable Amount') != null ? num('Taxable Amount') : (lines.length ? lines.reduce((a, x) => a + x.taxable, 0) : null);
     if (!tx) return;
-    let gst = 0;
-    for (const v of [num('Total Amount') != null ? num('Total Amount') - tx : null, num('Tax Amount')]) {
+    let gst = 0, base = tx;
+    const tot1 = num('Total Amount'), tax1 = num('Tax Amount');
+    const tries = [[tot1 != null ? tot1 - tx : null, tx], [tax1, tx]];
+    if (tot1 != null && tax1 != null && tot1 - tax1 > tx) tries.push([tax1, tot1 - tax1]); // "Transport Charges 250" also pays GST
+    for (const [v, b] of tries) {
       if (v == null || v <= 0) continue;
-      const p = v / tx * 100, r = [5, 12, 18, 28, 3].find((g) => Math.abs(g - p) <= 0.15) || ([2.5, 6, 9, 14].find((g) => Math.abs(g - p) <= 0.1) || 0) * 2;
-      if (r) { gst = r; break; }
+      const p = v / b * 100, r = [5, 12, 18, 28, 3].find((g) => Math.abs(g - p) <= 0.15) || ([2.5, 6, 9, 14].find((g) => Math.abs(g - p) <= 0.1) || 0) * 2;
+      if (r) { gst = r; base = b; break; }
     }
     if (!gst) return;
     // seller and buyer in different states = IGST, same state = CGST + SGST (state = first 2 digits of the GSTIN)
     const t = String(text || '');
-    const states = new Set((String(fields['GSTIN'] || '').match(/\b\d{2}(?=[A-Z]{5}\d{4})/g) || []));
+    const states = new Set((String((fields['GSTIN'] || '') + ' ' + (fields._buyerGstin || '')).match(/\b\d{2}(?=[A-Z]{5}\d{4})/g) || []));
     const pos = String(fields['Place of Supply'] || '').match(/\b(\d{2})\b/);
     let igst;
     if (fields._gstKind) igst = fields._gstKind === 'IGST';
@@ -850,7 +877,7 @@
     else igst = /IGST[^\n]{0,40}?[1-9]/i.test(t) || !/CGST/i.test(t);
     if (igst) fields['IGST %'] = gst + '%'; else { fields['CGST %'] = gst / 2 + '%'; fields['SGST %'] = gst / 2 + '%'; }
     // the Tax Amount must fit the rate (a misread like 3240 for 3333.60)
-    const want = +(tx * gst / 100).toFixed(2), tax = num('Tax Amount');
+    const want = +(base * gst / 100).toFixed(2), tax = num('Tax Amount');
     if (tax == null || Math.abs(tax - want) > Math.max(1, want * 0.005)) fields['Tax Amount'] = String(want);
   }
   function fillItemTax(fields, list) {
@@ -866,6 +893,8 @@
     const num = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
     const lines = (list || []).filter((x) => x.taxable != null);
     if (num('Taxable Amount') == null && lines.length) f['Taxable Amount'] = String(+lines.reduce((a, x) => a + x.taxable, 0).toFixed(2));
+    { const tx0 = num('Taxable Amount'), t0 = num('Total Amount'), g0 = num('Tax Amount'), si = +lines.reduce((a, x) => a + x.taxable, 0).toFixed(2);
+      if (tx0 != null && t0 != null && g0 > 0 && Math.abs(tx0 - t0) <= Math.max(1, t0 * 0.005) && si > 0 && si + g0 <= t0 + 1) f['Taxable Amount'] = String(si); }
     const tx = num('Taxable Amount');
     if (lines.length && lines.every((x) => x.tax != null)) { // "1103.8" for 1103.90: trust the item lines when they add up to the same taxable value
       const st = lines.reduce((a, x) => a + x.taxable, 0), sx = +lines.reduce((a, x) => a + x.tax, 0).toFixed(2), tax0 = num('Tax Amount');
