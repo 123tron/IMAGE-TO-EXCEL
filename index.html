@@ -1466,13 +1466,13 @@
     const tok = (location.hash.match(/reset=([\w-]+)/) || [])[1];
     if (tok) mode = 'reset';
     if (mode === 'setup') box.innerHTML = form('Create the first account', [['code', 'Setup code (from the VPS: cat /var/lib/image-to-excel/SETUP-CODE.txt)'], ['username', 'Username', 'text', 'username'], ['email', 'Email (for Forgot password)', 'email', 'email'], ['password', 'Password (8 or more characters)', 'password', 'new-password'], ['password2', 'Password again', 'password', 'new-password']], 'Create account');
-    else if (mode === 'forgot') box.innerHTML = form('Forgot password', [['name', 'Username or email']], 'Send reset link', '<button type="button" class="linkbtn" id="toLogin">Back to login</button>');
-    else if (mode === 'reset') box.innerHTML = form('Choose a new password', [['password', 'New password (8 or more characters)', 'password', 'new-password'], ['password2', 'New password again', 'password', 'new-password']], 'Save new password');
-    else box.innerHTML = form('Log in', [['username', 'Username or email', 'text', 'username'], ['password', 'Password', 'password', 'current-password']], 'Log in', '<button type="button" class="linkbtn" id="toForgot">Forgot password?</button>');
+    else if (mode === 'forgot') box.innerHTML = form('Forgot / change password', [['name', 'Username or email'], ['password', 'New password (8 or more characters)', 'password', 'new-password'], ['password2', 'New password again', 'password', 'new-password']], 'Send confirm mail', '<button type="button" class="linkbtn" id="toLogin">Back to login</button>');
+    else if (mode === 'reset') box.innerHTML = form('Confirm password change', [], 'Yes, change my password', '<button type="button" class="linkbtn" id="toLogin">No, keep the old password</button>').replace('</h2>', '</h2><p>Press Yes to change your password to the new one you typed. If you did not ask for this, press No.</p>');
+    else box.innerHTML = form('Log in', [['username', 'Username or email', 'text', 'username'], ['password', 'Password', 'password', 'current-password']], 'Log in', '<button type="button" class="linkbtn" id="toForgot">Forgot / change password?</button>');
     const msg = (t, ok) => { const m = $('authMsg'); m.textContent = t || ''; m.className = 'msg ' + (ok ? 'ok' : 'bad'); };
     if (note) msg(note, true);
     if ($('toForgot')) $('toForgot').onclick = () => showAuth('forgot');
-    if ($('toLogin')) $('toLogin').onclick = () => showAuth('login');
+    if ($('toLogin')) $('toLogin').onclick = () => { if (tok) { history.replaceState(null, '', location.pathname); return boot(); } showAuth('login'); };
     $('authForm').onsubmit = async (e) => {
       e.preventDefault();
       const v = Object.fromEntries(new FormData(e.target).entries()), btn = e.target.querySelector('button[type=submit]');
@@ -1481,30 +1481,22 @@
       try {
         if (mode === 'login') { await api('login', { username: v.username, password: v.password }); return boot(); }
         if (mode === 'setup') { await api('setup', { code: v.code, username: v.username, email: v.email, password: v.password }); return boot(); }
-        if (mode === 'forgot') { const d = await api('forgot', { name: v.name }); msg(d.message, true); }
-        if (mode === 'reset') { await api('reset', { token: tok, password: v.password }); history.replaceState(null, '', location.pathname); return showAuth('login', 'Password changed. Log in with the new password.'); }
+        if (mode === 'forgot') { const d = await api('forgot', { name: v.name, password: v.password }); e.target.reset(); msg(d.message, true); }
+        if (mode === 'reset') { await api('reset', { token: tok }); history.replaceState(null, '', location.pathname); return showAuth('login', 'Password changed. Log in with the new password.'); }
       } catch (err) { msg(err.message); }
       btn.disabled = false;
     };
   }
   function showUserBar() {
     const ub = $('userBar'); ub.hidden = false;
-    ub.innerHTML = 'Logged in as <b>' + esc(me.user) + '</b>' + '<button id="pwBtn">Change password</button>' + (me.admin ? '<button id="admBtn">Users &amp; Mail</button>' : '') + '<button id="outBtn">Log out</button>';
+    ub.innerHTML = 'Logged in as <b>' + esc(me.user) + '</b><button id="outBtn">Log out</button>';
     $('outBtn').onclick = async () => { if (pushing || pushTimer) await pushNow(); try { await api('logout', {}); } catch (e) {} forgetLocal(); location.replace(location.pathname); };
-    $('pwBtn').onclick = () => showAdmin('password');
-    if ($('admBtn')) $('admBtn').onclick = () => showAdmin('admin');
+    if (me.admin && location.hash === '#admin') showAdmin();
   }
-  async function showAdmin(what) {
+  async function showAdmin() { // only from the hidden link .../image-to-excel/#admin
     const box = $('adminBox'); box.hidden = false; box.scrollIntoView({ behavior: 'smooth' });
     const close = '<button class="small" id="admClose" style="float:right">Close</button>';
-    if (what === 'password') {
-      box.innerHTML = close + '<h2>Change password</h2><form id="pwForm"><label>Old password<input name="old" type="password" autocomplete="current-password" required></label><label>New password (8 or more characters)<input name="new" type="password" autocomplete="new-password" required></label><label>New password again<input name="new2" type="password" autocomplete="new-password" required></label><div class="row" style="margin-top:12px"><button class="big primary">Save</button></div></form><div id="pwMsg" class="msg"></div>';
-      $('pwForm').onsubmit = async (e) => {
-        e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries()), m = $('pwMsg');
-        if (v.new !== v.new2) { m.className = 'msg bad'; m.textContent = 'The two new passwords are not the same.'; return; }
-        try { await api('password', { old: v.old, new: v.new }); m.className = 'msg ok'; m.textContent = 'Password changed.'; e.target.reset(); } catch (err) { m.className = 'msg bad'; m.textContent = err.message; }
-      };
-    } else {
+    {
       let us = [], ml = {};
       try { us = (await api('admin/users')).users; ml = await api('admin/mail'); } catch (err) { box.innerHTML = close + '<p class="msg bad">' + esc(err.message) + '</p>'; }
       box.innerHTML = close + '<h2>Users &amp; Mail</h2><h3>Users</h3><table><tr class="head"><th>Username</th><th>Email</th><th>Admin</th><th></th></tr>' +
@@ -1516,12 +1508,12 @@
         '<label>From (optional)<input name="from" value="' + esc(ml.from) + '"></label><label>Page link in the mail<input name="baseUrl" value="' + esc(ml.baseUrl) + '"></label></div>' +
         '<button class="big primary" style="margin-top:10px">Save mail settings</button> <button type="button" class="big secondary" id="mailTest">Send test mail to me</button></form><div id="admMsg" class="msg"></div>';
       const m = (t, ok) => { $('admMsg').className = 'msg ' + (ok ? 'ok' : 'bad'); $('admMsg').textContent = t; };
-      box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (!confirm('Remove user ' + b.dataset.del + '?')) return; try { await api('admin/users/delete', { username: b.dataset.del }); showAdmin('admin'); } catch (err) { m(err.message); } }; });
-      $('addForm').onsubmit = async (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries()); try { await api('admin/users', { username: v.username, email: v.email, password: v.password, admin: !!v.admin }); await showAdmin('admin'); m('User added.', true); } catch (err) { m(err.message); } };
-      $('mailForm').onsubmit = async (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries()); try { await api('admin/mail', v); await showAdmin('admin'); m('Mail settings saved.', true); } catch (err) { m(err.message); } };
+      box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { if (!confirm('Remove user ' + b.dataset.del + '?')) return; try { await api('admin/users/delete', { username: b.dataset.del }); showAdmin(); } catch (err) { m(err.message); } }; });
+      $('addForm').onsubmit = async (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries()); try { await api('admin/users', { username: v.username, email: v.email, password: v.password, admin: !!v.admin }); await showAdmin(); m('User added.', true); } catch (err) { m(err.message); } };
+      $('mailForm').onsubmit = async (e) => { e.preventDefault(); const v = Object.fromEntries(new FormData(e.target).entries()); try { await api('admin/mail', v); await showAdmin(); m('Mail settings saved.', true); } catch (err) { m(err.message); } };
       $('mailTest').onclick = async () => { m('Sending...', true); try { m((await api('admin/mail/test', {})).message, true); } catch (err) { m(err.message); } };
     }
-    $('admClose').onclick = () => { box.hidden = true; };
+    $('admClose').onclick = () => { box.hidden = true; if (location.hash === '#admin') history.replaceState(null, '', location.pathname); };
   }
   async function boot() {
     let d;
@@ -1530,16 +1522,19 @@
       $('auth').hidden = true; $('app').hidden = false; refreshSavedInfo(); if (saved.length) renderResults();
       setSync('Server not reachable. Showing bills saved in this browser only.', true); return;
     }
+    if (/reset=/.test(location.hash) && !d.needSetup) return showAuth('reset'); // link from the confirm mail
     if (!d.user) { forgetLocal(); return showAuth(d.needSetup ? 'setup' : 'login'); }
     if (me && me.user !== d.user) forgetLocal();
     me = d; $('auth').hidden = true; $('app').hidden = false; showUserBar();
-    if (location.hash.includes('reset=')) history.replaceState(null, '', location.pathname);
     refreshSavedInfo();
     connect(false).then(() => {
       if (saved.length) $('progress').textContent = saved.length + ' bill(s) saved from before. Add more images and click Convert to add them.';
     });
   }
-  window.addEventListener('hashchange', () => { if (/reset=/.test(location.hash)) { $('app').hidden = true; $('userBar').hidden = true; showAuth('reset'); } });
+  window.addEventListener('hashchange', () => {
+    if (/reset=/.test(location.hash)) { $('app').hidden = true; $('userBar').hidden = true; showAuth('reset'); }
+    else if (location.hash === '#admin' && me && me.admin) showAdmin();
+  });
   boot();
 })();
 </script>

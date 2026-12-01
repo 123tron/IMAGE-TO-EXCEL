@@ -358,7 +358,9 @@ class Handler(BaseHTTPRequestHandler):
                 drop_sessions(tok=tok)
             return self.send_json(200, {'ok': True}, cookie='')
         if r == '/forgot':
-            same = {'ok': True, 'message': 'If that account exists, a reset link was sent to its email. It works for 30 minutes.'}
+            same = {'ok': True, 'message': 'If that account exists, a mail was sent to its email. Open it and click the link, then press Yes to change the password. The link works for 30 minutes.'}
+            if not good_pw(d.get('password')):
+                return self.send_json(400, {'error': 'New password must be 8 or more characters.'})
             u = find_user(db, str(d.get('name', '')))
             if not u:
                 time.sleep(1)
@@ -369,13 +371,13 @@ class Handler(BaseHTTPRequestHandler):
             tok = secrets.token_urlsafe(32)
             now = time.time()
             db['resets'] = {k: v for k, v in db.get('resets', {}).items() if v['exp'] > now}
-            db['resets'][sha(tok)] = {'user': u['username'], 'exp': now + RESET_MINUTES * 60}
+            db['resets'][sha(tok)] = {'user': u['username'], 'exp': now + RESET_MINUTES * 60, 'hash': hash_pw(d['password'])}
             write_json('users.json', db)
             base = read_json('mail.json', {}).get('baseUrl') or 'https://deauto.in/image-to-excel/'
             try:
-                send_mail(u['email'], 'Image to Excel: reset your password',
-                          'Hello %s,\n\nSomeone asked to reset your Image to Excel password.\n'
-                          'Open this link within %d minutes to choose a new password:\n\n%s#reset=%s\n\n'
+                send_mail(u['email'], 'Image to Excel: confirm your password change',
+                          'Hello %s,\n\nSomeone asked to change your Image to Excel password.\n'
+                          'If it was you, open this link within %d minutes and press Yes:\n\n%s#reset=%s\n\n'
                           'If it was not you, ignore this mail; your password stays the same.\n' % (u['username'], RESET_MINUTES, base, tok))
             except Exception as e:  # noqa: BLE001
                 print('reset mail failed: %s' % e, flush=True)
@@ -387,12 +389,12 @@ class Handler(BaseHTTPRequestHandler):
             rs = db.get('resets', {}).get(sha(tok))
             if not rs or rs['exp'] < time.time():
                 return self.send_json(400, {'error': 'This reset link is old or already used. Ask for a new one.'})
-            if not good_pw(d.get('password')):
+            if not rs.get('hash') and not good_pw(d.get('password')):
                 return self.send_json(400, {'error': 'Password must be 8 or more characters.'})
             u = find_user(db, rs['user'])
             del db['resets'][sha(tok)]
             if u:
-                u['hash'] = hash_pw(d['password'])
+                u['hash'] = rs.get('hash') or hash_pw(d['password'])
             write_json('users.json', db)
             if u:
                 drop_sessions(username=u['username'])  # log out everywhere
