@@ -1081,6 +1081,7 @@
     const bar = document.createElement('div'); bar.className = 'filterbar';
     bar.innerHTML = '<label>Search Item Description <input id="fDesc" type="search" placeholder="e.g. Varistor"></label>' +
       '<label>Search Part No <input id="fPart" type="search" placeholder="e.g. V39ZA05P"></label>' +
+      '<label>From date <input id="fFrom" type="date"></label><label>To date <input id="fTo" type="date"></label>' +
       '<button id="fReset" class="small">Show all</button><span id="fCount" class="hint"></span>';
     c2.appendChild(bar);
     const w2 = document.createElement('div'); w2.className = 'tablewrap';
@@ -1089,7 +1090,10 @@
     bar.querySelector('#fPart').value = itemView.part;
     bar.querySelector('#fDesc').oninput = (e) => { itemView.desc = e.target.value; drawItems(w2); };
     bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(w2); };
-    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(w2); };
+    bar.querySelector('#fFrom').value = itemView.from; bar.querySelector('#fTo').value = itemView.to;
+    bar.querySelector('#fFrom').onchange = (e) => { itemView.from = e.target.value; itemView.only = null; drawItems(w2); };
+    bar.querySelector('#fTo').onchange = (e) => { itemView.to = e.target.value; itemView.only = null; drawItems(w2); };
+    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; itemView.from = ''; itemView.to = ''; ['#fDesc', '#fPart', '#fFrom', '#fTo'].forEach((q) => { bar.querySelector(q).value = ''; }); drawItems(w2); };
     drawItems(w2);
     const sb = document.createElement('div'); sb.className = 'savebar';
     sb.innerHTML = '<button id="saveBtn" class="big primary">&#128190; Save</button><span id="saveInfo" class="hint">Click any value to change it, then click Save.</span>';
@@ -1112,7 +1116,22 @@
     if (i2) { i2.textContent = ok ? 'Saved on the server at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '. Every computer will see it.' : 'Could not reach the server. Saved in this browser only; click Save again.'; i2.className = ok ? 'hint ok' : 'hint bad'; }
     if (b2) b2.disabled = false;
   }
-  const itemView = { desc: '', part: '', sort: '', only: null }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
+  // bill date in any of the bill formats -> 'YYYY-MM-DD' (same as the date boxes); '' when it can't be read
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function billDate(b) {
+    const t = String(b.fields['Invoice Date'] || b.fields['Order Date'] || '').trim();
+    let d, m, y, k;
+    if ((k = t.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/))) [y, m, d] = [+k[1], +k[2], +k[3]];        // 2026-11-27
+    else if ((k = t.match(/^(\d{1,2})[-\/. ]([A-Za-z]{3})[A-Za-z]*[-\/., ]+(\d{2,4})/))) [d, m, y] = [+k[1], MON[k[2].toLowerCase()], +k[3]]; // 16-Nov-2026, 21-Oct-26
+    else if ((k = t.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/))) [d, m, y] = [+k[1], +k[2], +k[3]];  // 01-10-2026, 27/11/2026
+    else return '';
+    if (y < 100) y += 2000;
+    if (!m || m > 12 || !d || d > 31) return '';
+    return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  }
+  // bills inside the From / To dates (no dates chosen = every bill)
+  const inDates = (list) => (!itemView.from && !itemView.to ? list : list.filter((b) => { const d = billDate(b); return d && (!itemView.from || d >= itemView.from) && (!itemView.to || d <= itemView.to); }));
+  const itemView = { desc: '', part: '', sort: '', only: null, from: '', to: '' }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
   const billNo = {
     get: (b) => billRef(b),
     set: (b, v) => { if (!String(b.fields['Invoice No'] || '').trim() && String(b.fields['Order No'] || '').trim()) b.fields['Order No'] = v; else b.fields['Invoice No'] = v; },
@@ -1178,7 +1197,8 @@
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const fd = norm(itemView.desc), fp = norm(itemView.part);
     const search = !!(fd || fp || itemView.sort);
-    const bills = itemView.only && !search ? saved.filter((b) => itemView.only.has(b.id)) : saved;
+    const dated = inDates(saved);
+    const bills = itemView.only && !search ? dated.filter((b) => itemView.only.has(b.id)) : dated;
     let rows = [];
     if (!search) rows = withGrand(billRows(bills)); // bill by bill: its item lines, then its Invoice Total; Grand Total at the end
     else { // search / sort: the matching lines of each bill, then that bill's own Invoice Total (no total across bills)
@@ -1188,13 +1208,14 @@
         if (va == null) return 1; if (vb == null) return -1;
         return itemView.sort === 'asc' ? va - vb : vb - va;
       } : null;
-      rows = billRows(saved, keep, cmp);
+      rows = billRows(dated, keep, cmp);
       const hit = rows.filter((r) => r.kind === 'row');
       if (hit.length) rows.push({ kind: 'gap' }, { kind: 'total', label: (fd || fp ? 'Search Total (' : 'Grand Total (') + hit.length + ' line' + (hit.length > 1 ? 's' : '') + ')', v: { qty: sumOf(hit, 'qty'), taxable: sumOf(hit, 'taxable'), tax: sumOf(hit, 'tax'), total: sumOf(hit, 'total') } });
     }
     const nLines = rows.filter((r) => r.kind === 'row').length;
     $('fCount').textContent = search ? nLines + ' line(s) found in ' + new Set(rows.filter((r) => r.b && r.kind === 'row').map((r) => r.b.id)).size + ' bill(s)'
       : itemView.only ? 'Showing only the bill(s) you just converted. Click "Show all" to see every bill.' : '';
+    if (itemView.from || itemView.to) $('fCount').textContent += (search ? ' ' : '') + dated.length + ' bill(s) between ' + (itemView.from || 'start') + ' and ' + (itemView.to || 'today') + '. Download Joined gives only these.';
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
@@ -1330,10 +1351,11 @@
     }
   };
   $('joinedBtn').onclick = () => {
-    if (!saved.length) return;
+    const list = inDates(saved); // From / To dates chosen: only those bills
+    if (!list.length) { if (saved.length) alert('No bills between the chosen dates.'); return; }
     const wb = XLSX.utils.book_new();
-    addSheets(wb, saved);
-    XLSX.writeFile(wb, 'joined_' + saved.length + '_bills.xlsx');
+    addSheets(wb, list);
+    XLSX.writeFile(wb, 'joined_' + list.length + '_bills' + (itemView.from || itemView.to ? '_' + (itemView.from || 'start') + '_to_' + (itemView.to || 'today') : '') + '.xlsx');
   };
   refreshSavedInfo();
   if (saved.length) renderResults();
