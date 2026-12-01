@@ -100,8 +100,8 @@
       <button id="importBtn" class="small">Add an old Joined Excel file</button>
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
-    <p class="hint"><b>Individual</b> = one Excel file per image (3 images gives 3 files). <b>Joined</b> = one Excel file, same headings on top, one row per bill. Joined keeps <b>every bill anyone has converted</b> (saved on the server, so it is the same on every computer), so each new bill is added as the next row. Use "Clear saved bills" when you want to start a fresh Excel.</p>
-    <p class="hint">Each Excel file has two sheets: <b>Invoices</b> (Invoice No, Date, amounts, one row per bill) and <b>Items</b> (first sheet: every item line; if the same item is in more than one bill, even bills converted on different days, its rows come one under another and the last column <b>Joined Total</b> adds up the Total amount of that item from all bills so far). Click any value below to fix it before downloading.</p>
+    <p class="hint"><b>Individual</b> = one Excel file per bill. <b>Joined</b> = one Excel file with <b>every saved bill</b> (saved on the server, so it is the same on every computer). Use "Clear all saved bills" when you want to start a fresh Excel.</p>
+    <p class="hint">The Excel has one sheet, the same as the Items table below: each bill's item lines (Serial No, Part No, Description, Rate, Qty, amounts, HSN, Invoice No, Date, Seller), then that bill's <b>Invoice Total</b>.</p>
   </div>
 
   <div id="results"></div>
@@ -965,8 +965,9 @@
     if (!f) return;
     try {
       const wb = XLSX.read(await f.arrayBuffer());
-      const ws = wb.Sheets['Invoices'] || wb.Sheets[wb.SheetNames[0]];
-      const data = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      const hasInv = !!wb.Sheets['Invoices'] || !wb.Sheets['Items']; // new Excel files have only the Items sheet
+      const ws = hasInv ? (wb.Sheets['Invoices'] || wb.Sheets[wb.SheetNames[0]]) : null;
+      const data = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) : [];
       const head = (data[0] || []).map((h) => String(h).trim());
       let n = 0, dup = 0; const added = [];
       data.slice(1).forEach((r) => {
@@ -979,10 +980,18 @@
       if (iws) {
         const idata = XLSX.utils.sheet_to_json(iws, { header: 1, defval: '', raw: true });
         const ih = (idata[0] || []).map((h) => String(h).trim()); const col = (...hs) => { for (const h of hs) if (ih.indexOf(h) >= 0) return ih.indexOf(h); return -1; };
+        let lastB = null; const skip = new Set();
         idata.slice(1).forEach((r) => {
+          if (!hasInv && /^invoice\s*total$/i.test(String(r[col('Invoice Date')] ?? '').trim())) { if (lastB) lastB.fields['Total Amount'] = String(toNum(r[col('Seller')]) ?? ''); return; } // "Invoice Total | 7559.00"
           const ref = String(r[col('Invoice / Order No', 'Invoice No')] ?? '').trim();
           if (!ref || /joined\s*total/i.test(ref) || /^invoice\s*total$/i.test(String(r[col('Item Description', 'Item')] ?? '').trim())) return; // skip blank and total rows
-          const b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
+          let b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
+          if (!b && !hasInv && !skip.has(ref)) { // only an Items sheet: the bill comes from its lines
+            const fields = { 'Invoice No': ref, 'Invoice Date': String(r[col('Invoice Date')] ?? '').trim(), 'Seller': String(r[col('Seller')] ?? '').trim() };
+            if (invKey(fields).length >= 3 && saved.some((x) => invKey(x.fields) === invKey(fields))) { skip.add(ref); dup++; }
+            else { b = { id: rid(), name: ref, fields, items: [] }; saved.push(b); added.push(b); n++; }
+          }
+          lastB = b || null;
           if (!b) return;
           const g = (...hs) => (col(...hs) >= 0 ? r[col(...hs)] : '');
           b.items.push({ item: String(g('Item Description', 'Item') || ''), part: String(g('Manufacturer Part No', 'Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Quantity', 'Qty')), rate: toNum(g('Rate / per unit', 'Rate')),
@@ -1285,7 +1294,7 @@
   function addSheets(wb, list) {
     const ir = billRows(list); // same columns as the page: each bill's lines, then its Invoice Total
     if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)].concat(ir.map((r) => VIEW_COLS.map((c) => cellText(r, c))))), 'Items'); // first sheet
-    XLSX.utils.book_append_sheet(wb, sheetFrom([SHOW].concat(list.map(fieldRow))), 'Invoices');
+    if (!ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)]), 'Items'); // a bill with no item lines: empty sheet with the headings
 
   }
   $('indivBtn').onclick = async () => {
