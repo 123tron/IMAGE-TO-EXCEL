@@ -1115,13 +1115,20 @@
   ];
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
   const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
-  function billRows(bills) {
-    const rows = [];
+  // keep: which lines to show (search); cmp: order of the lines and bills (sort by rate). The Invoice Total is always the whole bill's.
+  function billRows(bills, keep, cmp) {
+    const rows = [], groups = [];
     bills.forEach((b) => {
       const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
-      if (!its.length) return;
+      const show = keep ? its.filter((r) => keep(r.x)) : its;
+      if (!show.length) return;
+      if (cmp) show.sort(cmp);
+      groups.push({ b, its, show });
+    });
+    if (cmp) groups.sort((g, h) => cmp(g.show[0], h.show[0]));
+    groups.forEach(({ b, its, show }) => {
       if (rows.length) rows.push({ kind: 'gap' });
-      rows.push(...its);
+      rows.push(...show);
       const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
       const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total') ?? (fv('Taxable Amount') ?? sumOf(its, 'taxable')), qty: sumOf(its, 'qty') };
       rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
@@ -1144,16 +1151,14 @@
     const bills = itemView.only && !search ? saved.filter((b) => itemView.only.has(b.id)) : saved;
     let rows = [];
     if (!search) rows = billRows(bills); // bill by bill: its item lines, then its Invoice Total
-    else { // search: every line of that item from all saved bills, then the added-up total
-      saved.forEach((b) => (b.items || []).forEach((x, i) => {
-        if ((!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp))) rows.push({ kind: 'row', b, x, i: i + 1 });
-      }));
-      if (itemView.sort) rows.sort((a, c) => {
+    else { // search / sort: the matching lines of each bill, then that bill's own Invoice Total (no total across bills)
+      const keep = (x) => (!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp));
+      const cmp = itemView.sort ? (a, c) => {
         const va = a.x.rate, vb = c.x.rate;
         if (va == null) return 1; if (vb == null) return -1;
         return itemView.sort === 'asc' ? va - vb : vb - va;
-      });
-      if (rows.length) rows.push({ kind: 'total', label: 'Total of ' + rows.length + ' line(s)', v: { qty: sumOf(rows, 'qty'), taxable: sumOf(rows, 'taxable'), tax: sumOf(rows, 'tax'), total: sumOf(rows, 'total') } });
+      } : null;
+      rows = billRows(saved, keep, cmp);
     }
     const nLines = rows.filter((r) => r.kind === 'row').length;
     $('fCount').textContent = search ? nLines + ' line(s) found in ' + new Set(rows.filter((r) => r.b && r.kind === 'row').map((r) => r.b.id)).size + ' bill(s)'
