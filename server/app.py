@@ -1,39 +1,89 @@
 #!/usr/bin/env python3
-"""Image to Excel: tiny storage API for saved bills (Python standard library only).
+"""Image to Excel: small API for saved bills and logins (Python standard library only).
 
-GET  .../api/bills  -> {"rev": N, "bills": [...]}
-PUT  .../api/bills  body {"rev": N, "bills": [...], "force": false}
-     -> 200 {"rev": N+1}  or  409 {"rev": current, "bills": [...]} when rev is stale
+Bills (need a login):
+  GET  .../api/bills  -> {"rev": N, "bills": [...]}
+  PUT  .../api/bills  body {"rev": N, "bills": [...], "force": false}
+       -> 200 {"rev": N+1}  or  409 {"rev": current, "bills": [...]} when rev is stale
 
-Data is kept in one JSON file (default /var/lib/image-to-excel/bills.json).
+Login:
+  GET  .../api/me                      -> who is logged in, or whether the first account must be made
+  POST .../api/setup   {code, username, email, password}   first account only (code is in SETUP-CODE.txt)
+  POST .../api/login   {username, password}
+  POST .../api/logout
+  POST .../api/forgot  {name}           username or email: mails a reset link to the account's email
+  POST .../api/reset   {token, password}
+  POST .../api/password {old, new}      change your own password
+Admin:
+  GET/POST .../api/admin/users          list / add users;  POST .../api/admin/users/delete {username}
+  GET/POST .../api/admin/mail           mail (SMTP) settings for the reset mails; POST .../api/admin/mail/test
+
+Everything is kept in the state folder (default /var/lib/image-to-excel): bills.json, users.json,
+sessions.json, mail.json. Nothing secret is in the code or on GitHub.
 nginx forwards any URL ending in /image-to-excel/api/... to this server.
 """
 import argparse
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 import shutil
+import smtplib
+import ssl
 import tempfile
 import threading
 import time
+from email.message import EmailMessage
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 MAX_BODY = 50 * 1024 * 1024  # 50 MB
 LOCK = threading.Lock()
 DATA_FILE = '/var/lib/image-to-excel/bills.json'
 STATIC_DIR = None  # only for local testing
+COOKIE = 'ite_session'
+SESSION_DAYS = 30
+RESET_MINUTES = 30
+PBKDF2_ROUNDS = 240000
+FAILS = {}    # username -> [count, first_fail_time]  (5 wrong passwords = 10 minutes locked)
+FORGOT = {}   # username -> [times of reset mails]    (3 per hour)
+
+
+def state_dir():
+    return os.path.dirname(DATA_FILE)
+
+
+def path(name):
+    return os.path.join(state_dir(), name)
+
+
+def read_json(name, default):
+    try:
+        with open(path(name), encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def write_json(name, obj):
+    os.makedirs(state_dir(), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=state_dir(), suffix='.tmp')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path(name))
 
 
 def read_state():
-    try:
-        with open(DATA_FILE, encoding='utf-8') as f:
-            d = json.load(f)
-        return {'rev': int(d.get('rev', 0)), 'bills': list(d.get('bills', []))}
-    except FileNotFoundError:
+    d = read_json(os.path.basename(DATA_FILE), None)
+    if d is None:
         return {'rev': 0, 'bills': []}
+    return {'rev': int(d.get('rev', 0)), 'bills': list(d.get('bills', []))}
 
 
 def write_state(state):
-    folder = os.path.dirname(DATA_FILE)
+    folder = state_dir()
     os.makedirs(folder, exist_ok=True)
     # keep a few daily backups, so an accidental "Clear all" can be undone by hand
     if os.path.exists(DATA_FILE):
@@ -43,36 +93,200 @@ def write_state(state):
             old = sorted(p for p in os.listdir(folder) if p.startswith('backup-'))
             for p in old[:-14]:
                 os.remove(os.path.join(folder, p))
-    fd, tmp = tempfile.mkstemp(dir=folder, suffix='.tmp')
-    with os.fdopen(fd, 'w', encoding='utf-8') as f:
-        json.dump(state, f, ensure_ascii=False)
-    os.replace(tmp, DATA_FILE)
+    write_json(os.path.basename(DATA_FILE), state)
+
+
+# ---------- users and passwords ----------
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac('sha256', pw.encode('utf-8'), bytes.fromhex(salt), PBKDF2_ROUNDS).hex()
+    return 'pbkdf2$%d$%s$%s' % (PBKDF2_ROUNDS, salt, h)
+
+
+def check_pw(pw, stored):
+    try:
+        _, rounds, salt, h = stored.split('$')
+        got = hashlib.pbkdf2_hmac('sha256', pw.encode('utf-8'), bytes.fromhex(salt), int(rounds)).hex()
+        return hmac.compare_digest(got, h)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def users():
+    return read_json('users.json', {'users': [], 'resets': {}})
+
+
+def find_user(db, name):
+    name = (name or '').strip().lower()
+    for u in db['users']:
+        if u['username'].lower() == name or u['email'].lower() == name:
+            return u
+    return None
+
+
+def sha(t):
+    return hashlib.sha256(t.encode('utf-8')).hexdigest()
+
+
+def good_pw(pw):
+    return isinstance(pw, str) and len(pw) >= 8
+
+
+def good_name(n):
+    return isinstance(n, str) and re.fullmatch(r'[A-Za-z0-9._-]{3,32}', n or '') is not None
+
+
+def good_email(e):
+    return isinstance(e, str) and re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', e or '') is not None
+
+
+def setup_code():
+    """First start with no account: a one-time code in SETUP-CODE.txt (only someone on the VPS can read it)."""
+    if users()['users']:
+        if os.path.exists(path('SETUP-CODE.txt')):
+            os.remove(path('SETUP-CODE.txt'))
+        return None
+    try:
+        with open(path('SETUP-CODE.txt'), encoding='utf-8') as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        code = '%06d' % secrets.randbelow(1000000)
+        os.makedirs(state_dir(), exist_ok=True)
+        with open(path('SETUP-CODE.txt'), 'w', encoding='utf-8') as f:
+            f.write(code + '\n')
+        print('Image to Excel: no login account yet. Setup code: %s (also in %s)' % (code, path('SETUP-CODE.txt')), flush=True)
+        return code
+
+
+# ---------- sessions ----------
+def new_session(username):
+    tok = secrets.token_urlsafe(32)
+    s = read_json('sessions.json', {})
+    now = time.time()
+    s = {k: v for k, v in s.items() if v['exp'] > now}
+    s[sha(tok)] = {'user': username, 'exp': now + SESSION_DAYS * 86400}
+    write_json('sessions.json', s)
+    return tok
+
+
+def drop_sessions(username=None, tok=None):
+    s = read_json('sessions.json', {})
+    if tok:
+        s.pop(sha(tok), None)
+    if username:
+        s = {k: v for k, v in s.items() if v['user'] != username}
+    write_json('sessions.json', s)
+
+
+# ---------- mail ----------
+def send_mail(to, subject, text):
+    if os.environ.get('ITE_MAIL_LOG'):  # local testing only: write the mail to a file instead of sending it
+        with open(os.environ['ITE_MAIL_LOG'], 'a', encoding='utf-8') as f:
+            f.write('TO: %s\nSUBJECT: %s\n%s\n' % (to, subject, text))
+        return
+    m = read_json('mail.json', {})
+    if not (m.get('host') and m.get('user') and m.get('password')):
+        raise RuntimeError('mail is not set up')
+    msg = EmailMessage()
+    msg['From'] = m.get('from') or m['user']
+    msg['To'] = to
+    msg['Subject'] = subject
+    msg.set_content(text)
+    port = int(m.get('port') or 587)
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(m['host'], port, context=ctx, timeout=20) as s:
+            s.login(m['user'], m['password'])
+            s.send_message(msg)
+    else:
+        with smtplib.SMTP(m['host'], port, timeout=20) as s:
+            s.starttls(context=ctx)
+            s.login(m['user'], m['password'])
+            s.send_message(msg)
+
+
+def mail_ready():
+    if os.environ.get('ITE_MAIL_LOG'):
+        return True
+    m = read_json('mail.json', {})
+    return bool(m.get('host') and m.get('user') and m.get('password'))
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'ImageToExcelAPI/1'
+    server_version = 'ImageToExcelAPI/2'
 
-    def send_json(self, code, obj):
+    def send_json(self, code, obj, cookie=None):
         body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
+        if cookie is not None:
+            if cookie:
+                self.send_header('Set-Cookie', '%s=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=%d' % (COOKIE, cookie, SESSION_DAYS * 86400))
+            else:
+                self.send_header('Set-Cookie', '%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % COOKIE)
         self.end_headers()
         self.wfile.write(body)
 
-    def is_api(self):
-        return self.path.split('?')[0].rstrip('/').endswith('/api/bills')
+    def route(self):
+        p = self.path.split('?')[0].rstrip('/')
+        i = p.find('/api/')
+        return p[i + 4:] if i >= 0 else None  # "/bills", "/login", ...
+
+    def token(self):
+        for part in (self.headers.get('Cookie') or '').split(';'):
+            k, _, v = part.strip().partition('=')
+            if k == COOKIE and v:
+                return v
+        return None
+
+    def me(self):
+        tok = self.token()
+        if not tok:
+            return None
+        s = read_json('sessions.json', {}).get(sha(tok))
+        if not s or s['exp'] < time.time():
+            return None
+        return find_user(users(), s['user'])
+
+    def body(self):
+        if 'application/json' not in (self.headers.get('Content-Type') or ''):
+            raise ValueError('send JSON')  # also stops plain cross-site form posts
+        n = int(self.headers.get('Content-Length') or 0)
+        if n <= 0 or n > MAX_BODY:
+            raise ValueError('body missing or too large')
+        d = json.loads(self.rfile.read(n).decode('utf-8'))
+        if not isinstance(d, dict):
+            raise ValueError('bad body')
+        return d
 
     def do_GET(self):
-        if self.is_api():
-            with LOCK:
-                return self.send_json(200, read_state())
-        if self.path.split('?')[0].rstrip('/').endswith('/api/health'):
+        r = self.route()
+        if r == '/health':
             return self.send_json(200, {'ok': True})
+        if r == '/me':
+            with LOCK:
+                u = self.me()
+                if u:
+                    return self.send_json(200, {'user': u['username'], 'email': u['email'], 'admin': bool(u.get('admin')), 'mailReady': mail_ready()})
+                return self.send_json(200, {'user': None, 'needSetup': setup_code() is not None})
+        if r is not None:
+            with LOCK:
+                u = self.me()
+                if not u:
+                    return self.send_json(401, {'error': 'login needed'})
+                if r == '/bills':
+                    return self.send_json(200, read_state())
+                if r == '/admin/users' and u.get('admin'):
+                    return self.send_json(200, {'users': [{'username': x['username'], 'email': x['email'], 'admin': bool(x.get('admin'))} for x in users()['users']]})
+                if r == '/admin/mail' and u.get('admin'):
+                    m = read_json('mail.json', {})
+                    return self.send_json(200, {'host': m.get('host', 'smtp.gmail.com'), 'port': m.get('port', 587), 'user': m.get('user', ''),
+                                                'from': m.get('from', ''), 'baseUrl': m.get('baseUrl', 'https://deauto.in/image-to-excel/'), 'passwordSet': bool(m.get('password'))})
+            return self.send_json(404, {'error': 'not found'})
         if STATIC_DIR:  # local testing only
-            p = os.path.join(STATIC_DIR, 'index.html')
-            data = open(p, 'rb').read()
+            data = open(os.path.join(STATIC_DIR, 'index.html'), 'rb').read()
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
@@ -81,25 +295,159 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {'error': 'not found'})
 
     def do_PUT(self):
-        if not self.is_api():
+        if self.route() != '/bills':
             return self.send_json(404, {'error': 'not found'})
-        n = int(self.headers.get('Content-Length') or 0)
-        if n <= 0 or n > MAX_BODY:
-            return self.send_json(413, {'error': 'body missing or too large'})
         try:
-            req = json.loads(self.rfile.read(n).decode('utf-8'))
+            req = self.body()
             bills = req['bills']
             if not isinstance(bills, list):
                 raise ValueError('bills must be a list')
         except Exception as e:  # noqa: BLE001
             return self.send_json(400, {'error': 'bad request: %s' % e})
         with LOCK:
+            if not self.me():
+                return self.send_json(401, {'error': 'login needed'})
             cur = read_state()
             if not req.get('force') and int(req.get('rev', -1)) != cur['rev']:
                 return self.send_json(409, cur)
             new = {'rev': cur['rev'] + 1, 'bills': bills}
             write_state(new)
         self.send_json(200, {'rev': new['rev']})
+
+    def do_POST(self):
+        r = self.route()
+        try:
+            d = self.body()
+        except Exception as e:  # noqa: BLE001
+            return self.send_json(400, {'error': str(e)})
+        with LOCK:
+            return self.post(r, d)
+
+    def post(self, r, d):
+        db = users()
+        if r == '/setup':
+            code = setup_code()
+            if code is None:
+                return self.send_json(400, {'error': 'An account already exists. Please log in.'})
+            if not hmac.compare_digest(str(d.get('code', '')).strip(), code):
+                time.sleep(1)
+                return self.send_json(403, {'error': 'Wrong setup code.'})
+            if not good_name(d.get('username')) or not good_email(d.get('email')) or not good_pw(d.get('password')):
+                return self.send_json(400, {'error': 'Username 3-32 letters/numbers, a real email, and a password of 8 or more characters.'})
+            db['users'].append({'username': d['username'], 'email': d['email'].strip(), 'hash': hash_pw(d['password']), 'admin': True})
+            write_json('users.json', db)
+            setup_code()  # removes the code file
+            return self.send_json(200, {'ok': True, 'user': d['username']}, cookie=new_session(d['username']))
+        if r == '/login':
+            name = str(d.get('username', '')).strip().lower()
+            f = FAILS.get(name)
+            if f and f[0] >= 5 and time.time() - f[1] < 600:
+                return self.send_json(429, {'error': 'Too many wrong passwords. Try again in 10 minutes, or use Forgot password.'})
+            u = find_user(db, name)
+            if not u or not check_pw(str(d.get('password', '')), u['hash']):
+                if not f or time.time() - f[1] >= 600:
+                    f = FAILS[name] = [0, time.time()]
+                f[0] += 1
+                time.sleep(1)
+                return self.send_json(401, {'error': 'Wrong username or password.'})
+            FAILS.pop(name, None)
+            return self.send_json(200, {'ok': True, 'user': u['username']}, cookie=new_session(u['username']))
+        if r == '/logout':
+            tok = self.token()
+            if tok:
+                drop_sessions(tok=tok)
+            return self.send_json(200, {'ok': True}, cookie='')
+        if r == '/forgot':
+            same = {'ok': True, 'message': 'If that account exists, a reset link was sent to its email. It works for 30 minutes.'}
+            u = find_user(db, str(d.get('name', '')))
+            if not u:
+                time.sleep(1)
+                return self.send_json(200, same)
+            sent = [t for t in FORGOT.get(u['username'], []) if time.time() - t < 3600]
+            if len(sent) >= 3:
+                return self.send_json(200, same)
+            tok = secrets.token_urlsafe(32)
+            now = time.time()
+            db['resets'] = {k: v for k, v in db.get('resets', {}).items() if v['exp'] > now}
+            db['resets'][sha(tok)] = {'user': u['username'], 'exp': now + RESET_MINUTES * 60}
+            write_json('users.json', db)
+            base = read_json('mail.json', {}).get('baseUrl') or 'https://deauto.in/image-to-excel/'
+            try:
+                send_mail(u['email'], 'Image to Excel: reset your password',
+                          'Hello %s,\n\nSomeone asked to reset your Image to Excel password.\n'
+                          'Open this link within %d minutes to choose a new password:\n\n%s#reset=%s\n\n'
+                          'If it was not you, ignore this mail; your password stays the same.\n' % (u['username'], RESET_MINUTES, base, tok))
+            except Exception as e:  # noqa: BLE001
+                print('reset mail failed: %s' % e, flush=True)
+                return self.send_json(500, {'error': 'Could not send the mail. Ask the admin to check the mail settings.'})
+            FORGOT[u['username']] = sent + [now]
+            return self.send_json(200, same)
+        if r == '/reset':
+            tok = str(d.get('token', ''))
+            rs = db.get('resets', {}).get(sha(tok))
+            if not rs or rs['exp'] < time.time():
+                return self.send_json(400, {'error': 'This reset link is old or already used. Ask for a new one.'})
+            if not good_pw(d.get('password')):
+                return self.send_json(400, {'error': 'Password must be 8 or more characters.'})
+            u = find_user(db, rs['user'])
+            del db['resets'][sha(tok)]
+            if u:
+                u['hash'] = hash_pw(d['password'])
+            write_json('users.json', db)
+            if u:
+                drop_sessions(username=u['username'])  # log out everywhere
+                FAILS.pop(u['username'].lower(), None)
+            return self.send_json(200, {'ok': True})
+        # ----- below: logged in only -----
+        me = self.me()
+        if not me:
+            return self.send_json(401, {'error': 'login needed'})
+        if r == '/password':
+            if not check_pw(str(d.get('old', '')), me['hash']):
+                time.sleep(1)
+                return self.send_json(400, {'error': 'Old password is wrong.'})
+            if not good_pw(d.get('new')):
+                return self.send_json(400, {'error': 'New password must be 8 or more characters.'})
+            u = find_user(db, me['username'])
+            u['hash'] = hash_pw(d['new'])
+            write_json('users.json', db)
+            return self.send_json(200, {'ok': True})
+        if not me.get('admin'):
+            return self.send_json(403, {'error': 'admin only'})
+        if r == '/admin/users':
+            if not good_name(d.get('username')) or not good_email(d.get('email')) or not good_pw(d.get('password')):
+                return self.send_json(400, {'error': 'Username 3-32 letters/numbers, a real email, and a password of 8 or more characters.'})
+            if find_user(db, d['username']) or find_user(db, d['email']):
+                return self.send_json(400, {'error': 'That username or email is already used.'})
+            db['users'].append({'username': d['username'], 'email': d['email'].strip(), 'hash': hash_pw(d['password']), 'admin': bool(d.get('admin'))})
+            write_json('users.json', db)
+            return self.send_json(200, {'ok': True})
+        if r == '/admin/users/delete':
+            u = find_user(db, str(d.get('username', '')))
+            if not u or u['username'] == me['username']:
+                return self.send_json(400, {'error': 'You can not remove yourself.' if u else 'No such user.'})
+            db['users'].remove(u)
+            write_json('users.json', db)
+            drop_sessions(username=u['username'])
+            return self.send_json(200, {'ok': True})
+        if r == '/admin/mail':
+            m = read_json('mail.json', {})
+            for k in ('host', 'user', 'from', 'baseUrl'):
+                if k in d:
+                    m[k] = str(d[k]).strip()
+            if 'port' in d:
+                m['port'] = int(d['port'] or 587)
+            if d.get('password'):
+                m['password'] = str(d['password']).replace(' ', '')  # Gmail shows app passwords with spaces
+            write_json('mail.json', m)
+            return self.send_json(200, {'ok': True})
+        if r == '/admin/mail/test':
+            try:
+                send_mail(me['email'], 'Image to Excel: test mail', 'Mail settings work. Forgot password mails will be sent from this account.\n')
+            except Exception as e:  # noqa: BLE001
+                return self.send_json(400, {'error': 'Mail failed: %s' % e})
+            return self.send_json(200, {'ok': True, 'message': 'Test mail sent to ' + me['email']})
+        return self.send_json(404, {'error': 'not found'})
 
     def log_message(self, fmt, *args):
         pass  # keep the journal quiet
@@ -114,6 +462,7 @@ def main():
     ap.add_argument('--static', default=None, help='serve index.html from this folder (testing only)')
     a = ap.parse_args()
     DATA_FILE, STATIC_DIR = a.data, a.static
+    setup_code()
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
 
 
