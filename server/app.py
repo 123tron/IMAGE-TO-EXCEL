@@ -31,6 +31,7 @@ import re
 import secrets
 import shutil
 import smtplib
+import socket
 import ssl
 import tempfile
 import threading
@@ -192,14 +193,46 @@ def send_mail(to, subject, text):
     msg['To'] = to
     msg['Subject'] = subject
     msg.set_content(text)
-    port = int(m.get('port') or 587)
+    first = int(m.get('port') or 587)
+    errors = []
+    # some VPS networks block one port or break IPv6: try the saved port, then the other Gmail port, IPv4 first
+    for port in [first] + [p for p in (587, 465) if p != first]:
+        for v4 in (True, False):
+            try:
+                _send_once(m, port, v4, msg)
+                if port != first:
+                    m['port'] = port
+                    write_json('mail.json', m)
+                return
+            except smtplib.SMTPAuthenticationError as e:
+                raise RuntimeError('Gmail said the address or App password is wrong (%s)' % e.smtp_code) from e
+            except Exception as e:  # noqa: BLE001
+                errors.append('port %d%s: %s' % (port, ' IPv4' if v4 else '', e))
+    raise RuntimeError('; '.join(errors))
+
+
+def _send_once(m, port, v4, msg):
     ctx = ssl.create_default_context()
+    host = m['host']
+
+    def sock(self, h, p, timeout):
+        if not v4:
+            return socket.create_connection((h, p), timeout)
+        ip = socket.getaddrinfo(h, p, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        return socket.create_connection(ip, timeout)
+
     if port == 465:
-        with smtplib.SMTP_SSL(m['host'], port, context=ctx, timeout=20) as s:
+        class C(smtplib.SMTP_SSL):
+            def _get_socket(self, h, p, timeout):
+                return ctx.wrap_socket(sock(self, h, p, timeout), server_hostname=host)
+        with C(host, port, context=ctx, timeout=20) as s:
             s.login(m['user'], m['password'])
             s.send_message(msg)
     else:
-        with smtplib.SMTP(m['host'], port, timeout=20) as s:
+        class C(smtplib.SMTP):
+            def _get_socket(self, h, p, timeout):
+                return sock(self, h, p, timeout)
+        with C(host, port, timeout=20) as s:
             s.starttls(context=ctx)
             s.login(m['user'], m['password'])
             s.send_message(msg)
