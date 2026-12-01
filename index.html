@@ -1365,11 +1365,17 @@
     if (!ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)]), 'Items'); // a bill with no item lines: empty sheet with the headings
 
   }
+  // "Nanotronics_purchase_01-12-26": today's date as dd-mm-yy (a file name can't have "/")
+  const dlName = () => { const d = new Date(), p2 = (n) => String(n).padStart(2, '0'); return 'Nanotronics_purchase_' + p2(d.getDate()) + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getFullYear() % 100); };
   $('indivBtn').onclick = async () => {
-    for (const it of items.filter((x) => x.rows && !x.dup)) {
+    const list = items.filter((x) => x.rows && !x.dup), used = new Set();
+    for (const [k, it] of list.entries()) {
       const wb = XLSX.utils.book_new();
       addSheets(wb, [it]);
-      XLSX.writeFile(wb, baseName(it.name) + '.xlsx');
+      let tag = list.length > 1 ? '_' + (baseName(String(it.fields['Invoice No'] || '')).replace(/\s+/g, '') || String(k + 1)) : ''; // 2+ bills: add the invoice no so the files don't clash
+      while (used.has(tag)) tag += '_' + (k + 1);
+      used.add(tag);
+      XLSX.writeFile(wb, dlName() + '_Ind' + tag + '.xlsx');
       await new Promise((r) => setTimeout(r, 400)); // let the browser start each download
     }
   };
@@ -1378,7 +1384,7 @@
     if (!list.length) { if (saved.length) alert('No bills match the chosen Seller / dates.'); return; }
     const wb = XLSX.utils.book_new();
     addSheets(wb, list);
-    XLSX.writeFile(wb, 'joined_' + list.length + '_bills' + (itemView.from || itemView.to ? '_' + (itemView.from || 'start') + '_to_' + (itemView.to || 'today') : '') + '.xlsx');
+    XLSX.writeFile(wb, dlName() + '_Joined.xlsx');
   };
   refreshSavedInfo();
   if (saved.length) renderResults();
