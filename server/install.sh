@@ -5,7 +5,7 @@
 #   1. Installs the small storage API (server/app.py) as a systemd service on 127.0.0.1:8085.
 #      Saved bills are kept in /var/lib/image-to-excel/bills.json (+ 14 daily backups).
 #   2. Puts the latest index.html into the web folder.
-#   3. Tells nginx to forward .../image-to-excel/api/ to the API (backs up the config, tests it, rolls back on error).
+#   3. Serves the page at /Nanopurchase/ and forwards /Nanopurchase/api/ to the API (backs up the config, tests it, rolls back on error).
 set -euo pipefail
 
 BRANCH="${BRANCH:-view-saved-bills}"
@@ -55,11 +55,22 @@ echo "Page: $WEB/index.html"
 say "Connecting nginx to the API"
 mkdir -p /etc/nginx/snippets
 cat > /etc/nginx/snippets/image-to-excel-api.conf <<EOF
-location ~ /image-to-excel/api/ {
+# Image to Excel at /Nanopurchase/ (old /image-to-excel/ links redirect there)
+location = /Nanopurchase { return 301 /Nanopurchase/; }
+location ^~ /Nanopurchase/api/ {
     proxy_pass http://127.0.0.1:${PORT};
     proxy_set_header Host \$host;
     client_max_body_size 50m;
 }
+location ^~ /Nanopurchase/ {
+    alias ${WEB}/;
+    index index.html;
+    add_header Cache-Control "no-cache";
+}
+location = /nanopurchase { return 301 /Nanopurchase/; }
+location ^~ /nanopurchase/ { return 301 /Nanopurchase/; }
+location = /image-to-excel { return 301 /Nanopurchase/; }
+location ^~ /image-to-excel/ { return 301 /Nanopurchase/; }
 EOF
 FILES=$(grep -rlE "server_name[^;]*deauto\.in" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | sort -u || true)
 [ -n "$FILES" ] || { echo "Could not find the nginx config for deauto.in. Nothing changed in nginx."; exit 1; }
@@ -116,5 +127,4 @@ if [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then mkdir -p /var/lib/image-to-excel-update;
 echo "Auto-update is on. Log: journalctl -u image-to-excel-update"
 
 say "Done"
-URLPATH=${WEB#"$SITE_ROOT"}
-echo "Open https://deauto.in${URLPATH}/ and click 'View saved bills' (top right)."
+echo "Open https://deauto.in/Nanopurchase/"
