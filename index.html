@@ -1169,6 +1169,9 @@
     // total line: "Invoice Total" and the sums of Quantity, Taxable, Tax and Total under their columns
     if (c.k === 'item') return r.label;
     if (['qty', 'taxable', 'tax', 'total'].includes(c.k) && r.v[c.k] != null) return c.m(r.v[c.k]);
+    const ci = VIEW_COLS.indexOf(c); // and once more at the right end: "Invoice Total | 7559.00"
+    if (ci === VIEW_COLS.length - 2) return r.b ? 'Invoice Total' : r.label.replace(/\s*\(.*$/, '');
+    if (ci === VIEW_COLS.length - 1) return r.v.total != null ? money(r.v.total) : '';
     return '';
   }
   function drawItems(w2) {
@@ -1187,7 +1190,7 @@
       } : null;
       rows = billRows(saved, keep, cmp);
       const hit = rows.filter((r) => r.kind === 'row');
-      if (hit.length) rows.push({ kind: 'gap' }, { kind: 'total', label: 'Search Total (' + hit.length + ' line' + (hit.length > 1 ? 's' : '') + ')', v: { qty: sumOf(hit, 'qty'), taxable: sumOf(hit, 'taxable'), tax: sumOf(hit, 'tax'), total: sumOf(hit, 'total') } });
+      if (hit.length) rows.push({ kind: 'gap' }, { kind: 'total', label: (fd || fp ? 'Search Total (' : 'Grand Total (') + hit.length + ' line' + (hit.length > 1 ? 's' : '') + ')', v: { qty: sumOf(hit, 'qty'), taxable: sumOf(hit, 'taxable'), tax: sumOf(hit, 'tax'), total: sumOf(hit, 'total') } });
     }
     const nLines = rows.filter((r) => r.kind === 'row').length;
     $('fCount').textContent = search ? nLines + ' line(s) found in ' + new Set(rows.filter((r) => r.b && r.kind === 'row').map((r) => r.b.id)).size + ' bill(s)'
@@ -1227,6 +1230,7 @@
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
           if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's Taxable / Tax / Total here
+          else if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) { edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); td.classList.add('rtot'); }
         }
         td.textContent = v;
       });
