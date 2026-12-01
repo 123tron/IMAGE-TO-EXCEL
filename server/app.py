@@ -455,6 +455,35 @@ class Handler(BaseHTTPRequestHandler):
         pass  # keep the journal quiet
 
 
+def set_mail():
+    """One-time setup on the VPS: sudo python3 /opt/image-to-excel/app.py --set-mail"""
+    import getpass
+    print('Mail for "Forgot / change password". Use a Gmail address and a Gmail App password')
+    print('(myaccount.google.com/apppasswords - needs 2-Step Verification). Nothing is shown while you type the password.')
+    user = input('Gmail address: ').strip()
+    pw = getpass.getpass('Gmail App password (16 letters): ').replace(' ', '').strip()
+    if not good_email(user) or len(pw) < 8:
+        print('Not saved: give a real Gmail address and the 16-letter App password.')
+        return 1
+    m = read_json('mail.json', {})
+    m.update({'host': 'smtp.gmail.com', 'port': 587, 'user': user, 'password': pw})
+    write_json('mail.json', m)
+    st = os.stat(state_dir())
+    try:
+        os.chown(path('mail.json'), st.st_uid, st.st_gid)  # the web service runs as the folder's owner
+    except OSError:
+        pass
+    to = next((u['email'] for u in users()['users'] if u.get('admin')), user)
+    try:
+        send_mail(to, 'Image to Excel: mail works', 'This test mail shows that password-change mails can be sent.\n')
+        print('Saved. A test mail was sent to %s - check the inbox (and Spam).' % to)
+    except Exception as e:  # noqa: BLE001
+        print('Saved, but the test mail failed: %s' % e)
+        print('Check the address and App password, then run this command again.')
+        return 1
+    return 0
+
+
 def main():
     global DATA_FILE, STATIC_DIR
     ap = argparse.ArgumentParser()
@@ -462,11 +491,14 @@ def main():
     ap.add_argument('--port', type=int, default=8085)
     ap.add_argument('--data', default=DATA_FILE)
     ap.add_argument('--static', default=None, help='serve index.html from this folder (testing only)')
+    ap.add_argument('--set-mail', action='store_true', help='ask for the Gmail address and app password used to send mails, then exit')
     a = ap.parse_args()
     DATA_FILE, STATIC_DIR = a.data, a.static
+    if a.set_mail:
+        return set_mail()
     setup_code()
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
