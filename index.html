@@ -1517,16 +1517,17 @@
   }
   function showAuth(mode, note) {
     const box = $('auth'); box.hidden = false; $('app').hidden = true; $('userBar').hidden = true; document.body.classList.add('locked'); $('syncInfo').textContent = 'Not logged in';
-    const tok = (location.hash.match(/reset=([\w-]+)/) || [])[1];
-    if (tok) mode = 'reset';
+    const fp = showAuth.fp || (showAuth.fp = {}); // forgot-password steps remember the email and OTP
     if (mode === 'setup') box.innerHTML = form('Create the first account', [['code', 'Setup code (from the VPS: cat /var/lib/image-to-excel/SETUP-CODE.txt)'], ['username', 'Username', 'text', 'username'], ['email', 'Email (for Forgot password)', 'email', 'email'], ['password', 'Password (8 or more characters)', 'password', 'new-password'], ['password2', 'Password again', 'password', 'new-password']], 'Create account');
-    else if (mode === 'forgot') box.innerHTML = form('Forgot / change password', [['name', 'Username or email'], ['password', 'New password (8 or more characters)', 'password', 'new-password'], ['password2', 'New password again', 'password', 'new-password']], 'Send confirm mail', '<button type="button" class="linkbtn" id="toLogin">Back to login</button>');
-    else if (mode === 'reset') box.innerHTML = form('Confirm password change', [], 'Yes, change my password', '<button type="button" class="linkbtn" id="toLogin">No, keep the old password</button>').replace('</h2>', '</h2><p>Press Yes to change your password to the new one you typed. If you did not ask for this, press No.</p>');
-    else box.innerHTML = form('Log in', [['username', 'Username or email', 'text', 'username'], ['password', 'Password', 'password', 'current-password']], 'Log in', '<button type="button" class="linkbtn" id="toForgot">Forgot / change password?</button>');
+    else if (mode === 'forgot') box.innerHTML = form('Forgot password', [['name', 'Your email (or username)', 'text', 'email']], 'Send OTP', '<button type="button" class="linkbtn" id="toLogin">Back to login</button>');
+    else if (mode === 'otp') box.innerHTML = form('Enter OTP', [['otp', '6-digit OTP from your email', 'text', 'one-time-code']], 'Verify OTP', '<button type="button" class="linkbtn" id="toForgot">Send OTP again</button>');
+    else if (mode === 'newpw') box.innerHTML = form('New password', [['password', 'New password (8 or more characters)', 'password', 'new-password'], ['password2', 'New password again', 'password', 'new-password']], 'Save new password', '<button type="button" class="linkbtn" id="toLogin">Cancel</button>');
+    else box.innerHTML = form('Log in', [['username', 'Username or email', 'text', 'username'], ['password', 'Password', 'password', 'current-password']], 'Log in', '<button type="button" class="linkbtn" id="toForgot">Forgot password?</button>');
     const msg = (t, ok) => { const m = $('authMsg'); m.textContent = t || ''; m.className = 'msg ' + (ok ? 'ok' : 'bad'); };
     if (note) msg(note, true);
     if ($('toForgot')) $('toForgot').onclick = () => showAuth('forgot');
-    if ($('toLogin')) $('toLogin').onclick = () => { if (tok) { history.replaceState(null, '', location.pathname); return boot(); } showAuth('login'); };
+    if ($('toLogin')) $('toLogin').onclick = () => showAuth('login');
+    if (mode === 'otp') { const i = $('authForm').otp; i.inputMode = 'numeric'; i.maxLength = 6; i.focus(); }
     $('authForm').onsubmit = async (e) => {
       e.preventDefault();
       const v = Object.fromEntries(new FormData(e.target).entries()), btn = e.target.querySelector('button[type=submit]');
@@ -1535,8 +1536,9 @@
       try {
         if (mode === 'login') { await api('login', { username: v.username, password: v.password }); return boot(); }
         if (mode === 'setup') { await api('setup', { code: v.code, username: v.username, email: v.email, password: v.password }); return boot(); }
-        if (mode === 'forgot') { const d = await api('forgot', { name: v.name, password: v.password }); e.target.reset(); msg(d.message, true); }
-        if (mode === 'reset') { await api('reset', { token: tok }); history.replaceState(null, '', location.pathname); return showAuth('login', 'Password changed. Log in with the new password.'); }
+        if (mode === 'forgot') { const d = await api('forgot', { name: v.name }); fp.name = v.name; return showAuth('otp', d.message); }
+        if (mode === 'otp') { await api('otp', { name: fp.name, otp: v.otp }); fp.otp = v.otp; return showAuth('newpw', 'OTP is correct. Choose your new password.'); }
+        if (mode === 'newpw') { await api('reset', { name: fp.name, otp: fp.otp, password: v.password }); showAuth.fp = {}; return showAuth('login', 'Password changed. Log in with the new password.'); }
       } catch (err) { msg(err.message); }
       btn.disabled = false;
     };
@@ -1553,7 +1555,6 @@
       $('auth').hidden = true; $('app').hidden = false; refreshSavedInfo(); if (saved.length) renderResults();
       setSync('Server not reachable. Showing bills saved in this browser only.', true); return;
     }
-    if (/reset=/.test(location.hash) && !d.needSetup) return showAuth('reset'); // link from the confirm mail
     if (!d.user) { forgetLocal(); return showAuth(d.needSetup ? 'setup' : 'login'); }
     if (me && me.user !== d.user) forgetLocal();
     me = d; $('auth').hidden = true; $('app').hidden = false; showUserBar();
@@ -1562,9 +1563,6 @@
       if (saved.length) $('progress').textContent = saved.length + ' bill(s) saved from before. Add more images and click Convert to add them.';
     });
   }
-  window.addEventListener('hashchange', () => {
-    if (/reset=/.test(location.hash)) { $('app').hidden = true; $('userBar').hidden = true; showAuth('reset'); }
-  });
   boot();
 })();
 </script>

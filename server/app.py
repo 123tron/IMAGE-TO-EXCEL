@@ -45,7 +45,7 @@ DATA_FILE = '/var/lib/image-to-excel/bills.json'
 STATIC_DIR = None  # only for local testing
 COOKIE = 'ite_session'
 SESSION_DAYS = 30
-RESET_MINUTES = 30
+OTP_MINUTES = 10
 PBKDF2_ROUNDS = 240000
 FAILS = {}    # username -> [count, first_fail_time]  (5 wrong passwords = 10 minutes locked)
 FORGOT = {}   # username -> [times of reset mails]    (3 per hour)
@@ -390,48 +390,49 @@ class Handler(BaseHTTPRequestHandler):
             if tok:
                 drop_sessions(tok=tok)
             return self.send_json(200, {'ok': True}, cookie='')
-        if r == '/forgot':
-            same = {'ok': True, 'message': 'If that account exists, a mail was sent to its email. Open it and click the link, then press Yes to change the password. The link works for 30 minutes.'}
-            if not good_pw(d.get('password')):
-                return self.send_json(400, {'error': 'New password must be 8 or more characters.'})
+        if r == '/forgot':  # step 1: email -> a 6-digit OTP goes to that account's email
+            same = {'ok': True, 'message': 'If that email has an account, a 6-digit OTP was sent to it. It works for %d minutes.' % OTP_MINUTES}
             u = find_user(db, str(d.get('name', '')))
             if not u:
                 time.sleep(1)
                 return self.send_json(200, same)
             sent = [t for t in FORGOT.get(u['username'], []) if time.time() - t < 3600]
-            if len(sent) >= 3:
-                return self.send_json(200, same)
-            tok = secrets.token_urlsafe(32)
+            if len(sent) >= 5:
+                return self.send_json(429, {'error': 'Too many OTPs asked. Try again after an hour.'})
+            otp = '%06d' % secrets.randbelow(1000000)
             now = time.time()
-            db['resets'] = {k: v for k, v in db.get('resets', {}).items() if v['exp'] > now}
-            db['resets'][sha(tok)] = {'user': u['username'], 'exp': now + RESET_MINUTES * 60, 'hash': hash_pw(d['password'])}
+            db['otps'] = {k: v for k, v in db.get('otps', {}).items() if v['exp'] > now}
+            db['otps'][u['username'].lower()] = {'hash': sha(otp), 'exp': now + OTP_MINUTES * 60, 'tries': 0}
             write_json('users.json', db)
-            base = read_json('mail.json', {}).get('baseUrl') or 'https://deauto.in/image-to-excel/'
             try:
-                send_mail(u['email'], 'Image to Excel: confirm your password change',
-                          'Hello %s,\n\nSomeone asked to change your Image to Excel password.\n'
-                          'If it was you, open this link within %d minutes and press Yes:\n\n%s#reset=%s\n\n'
-                          'If it was not you, ignore this mail; your password stays the same.\n' % (u['username'], RESET_MINUTES, base, tok))
+                send_mail(u['email'], 'Image to Excel OTP: %s' % otp,
+                          'Hello %s,\n\nYour OTP to change the Image to Excel password is:\n\n    %s\n\n'
+                          'It works for %d minutes. If you did not ask for it, ignore this mail; your password stays the same.\n' % (u['username'], otp, OTP_MINUTES))
             except Exception as e:  # noqa: BLE001
-                print('reset mail failed: %s' % e, flush=True)
-                return self.send_json(500, {'error': 'Could not send the mail. Ask the admin to check the mail settings.'})
+                print('OTP mail failed: %s' % e, flush=True)
+                return self.send_json(500, {'error': 'Could not send the OTP mail. The mail settings on the server need fixing.'})
             FORGOT[u['username']] = sent + [now]
             return self.send_json(200, same)
-        if r == '/reset':
-            tok = str(d.get('token', ''))
-            rs = db.get('resets', {}).get(sha(tok))
-            if not rs or rs['exp'] < time.time():
-                return self.send_json(400, {'error': 'This reset link is old or already used. Ask for a new one.'})
-            if not rs.get('hash') and not good_pw(d.get('password')):
+        if r in ('/otp', '/reset'):  # step 2: check the OTP; step 3: OTP + new password
+            u = find_user(db, str(d.get('name', '')))
+            o = db.get('otps', {}).get(u['username'].lower()) if u else None
+            if not o or o['exp'] < time.time() or o['tries'] >= 5:
+                time.sleep(1)
+                return self.send_json(400, {'error': 'OTP expired or too many wrong tries. Ask for a new OTP.'})
+            if not hmac.compare_digest(sha(str(d.get('otp', '')).strip()), o['hash']):
+                o['tries'] += 1
+                write_json('users.json', db)
+                time.sleep(1)
+                return self.send_json(400, {'error': 'Wrong OTP. %d tries left.' % (5 - o['tries'])})
+            if r == '/otp':
+                return self.send_json(200, {'ok': True})
+            if not good_pw(d.get('password')):
                 return self.send_json(400, {'error': 'Password must be 8 or more characters.'})
-            u = find_user(db, rs['user'])
-            del db['resets'][sha(tok)]
-            if u:
-                u['hash'] = rs.get('hash') or hash_pw(d['password'])
+            del db['otps'][u['username'].lower()]
+            u['hash'] = hash_pw(d['password'])
             write_json('users.json', db)
-            if u:
-                drop_sessions(username=u['username'])  # log out everywhere
-                FAILS.pop(u['username'].lower(), None)
+            drop_sessions(username=u['username'])  # log out everywhere
+            FAILS.pop(u['username'].lower(), None)
             return self.send_json(200, {'ok': True})
         # ----- below: logged in only -----
         me = self.me()
@@ -491,15 +492,23 @@ class Handler(BaseHTTPRequestHandler):
 def set_mail():
     """One-time setup on the VPS: sudo python3 /opt/image-to-excel/app.py --set-mail"""
     import getpass
-    print('Mail for "Forgot / change password". Use a Gmail address and a Gmail App password')
-    print('(myaccount.google.com/apppasswords - needs 2-Step Verification). Nothing is shown while you type the password.')
-    user = input('Gmail address: ').strip()
-    pw = getpass.getpass('Gmail App password (16 letters): ').replace(' ', '').strip()
-    if not good_email(user) or len(pw) < 8:
-        print('Not saved: give a real Gmail address and the 16-letter App password.')
+    print('Mail account that sends the OTP mails.')
+    print('  Gmail address  -> needs a Gmail App password (myaccount.google.com/apppasswords).')
+    print('  Your own domain mail (e.g. noreply@deauto.in on Hostinger) -> its normal mailbox password.')
+    user = input('Sender email: ').strip()
+    gmail = user.lower().endswith(('@gmail.com', '@googlemail.com'))
+    host = 'smtp.gmail.com' if gmail else (input('SMTP server [smtp.hostinger.com]: ').strip() or 'smtp.hostinger.com')
+    port = 587 if gmail else 465
+    print('Nothing is shown while you type the password.')
+    pw = getpass.getpass('Gmail App password (16 letters): ' if gmail else 'Mailbox password: ')
+    if gmail:
+        pw = pw.replace(' ', '')
+    pw = pw.strip()
+    if not good_email(user) or len(pw) < 6:
+        print('Not saved: give a real email address and its password.')
         return 1
     m = read_json('mail.json', {})
-    m.update({'host': 'smtp.gmail.com', 'port': 587, 'user': user, 'password': pw})
+    m.update({'host': host, 'port': port, 'user': user, 'password': pw})
     write_json('mail.json', m)
     st = os.stat(state_dir())
     try:
@@ -512,7 +521,7 @@ def set_mail():
         print('Saved. A test mail was sent to %s - check the inbox (and Spam).' % to)
     except Exception as e:  # noqa: BLE001
         print('Saved, but the test mail failed: %s' % e)
-        print('Check the address and App password, then run this command again.')
+        print('Check the address and password, then run this command again.')
         return 1
     return 0
 
