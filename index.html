@@ -154,7 +154,22 @@
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
       const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
       const nm = pdf.numPages > 1 ? f.name.replace(/\.pdf$/i, '') + ' - page ' + n + '.png' : f.name.replace(/\.pdf$/i, '') + '.png';
-      out.push(new File([blob], nm, { type: 'image/png' }));
+      const file = new File([blob], nm, { type: 'image/png' });
+      try { // a PDF made by a computer has its text inside: use it instead of OCR (a scanned PDF has none, then OCR reads the image)
+        const words = [];
+        for (const t of (await page.getTextContent()).items) {
+          if (!t.str || !t.str.trim()) continue;
+          const tx = lib.Util.transform(vp.transform, t.transform), fh = Math.hypot(tx[2], tx[3]);
+          if (!fh || Math.abs(tx[1]) > Math.abs(tx[0]) * 0.3) continue; // sideways text
+          const per = (t.width * vp.scale) / t.str.length;
+          for (const m of t.str.matchAll(/\S+/g)) {
+            const x0 = tx[4] + m.index * per;
+            words.push({ text: m[0], conf: 99, x0, x1: x0 + m[0].length * per, y0: tx[5] - 0.75 * fh, y1: tx[5] + 0.15 * fh });
+          }
+        }
+        if (words.length >= 15) file.pdfWords = words;
+      } catch (e) { console.warn('PDF text', e); }
+      out.push(file);
     }
     return out;
   }
@@ -362,14 +377,14 @@
   // ---------- pick invoice fields out of the text ----------
   const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
   const LABELS = [
-    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i], dir: 'below', digit: true },
+    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true },
     { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*date|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true },
     { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
     { name: 'Sales Agent', re: /\bsales\s*(agent|person|executive)\s*:?/i, dir: 'below' },
     { name: 'Taxable Amount', re: [/\btaxable\s*(amount|value)\s*:?/i, /\bsub\s*-?\s*total\s*:?/i], dir: 'below', num: true },
-    { name: 'Tax Amount', re: /\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, dir: 'below', num: true },
+    { name: 'Tax Amount', re: [/\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, /^\W{0,2}gst\s*:?$/i], dir: 'below', num: true },
     { name: 'Gross Amount', re: /\bgross\s*amount\s*:?/i, dir: 'below', num: true },
     { name: 'TCS %', re: /\bTCS\s*%\s*:?/i, dir: 'below', pct: true },
     { name: 'Total Amount', re: [/\b(grand\s*total|total\s*invoices?\s*val\w*|invoice\s*(total|val\w*)|amount\s*incl\.?\s*TCS|amount\s*payable)\s*(\(\w+\))?\s*:?/i, /\b(total\s*amount|net\s*amount)\s*:?/i, /^total\s*:?$/i], dir: 'right', num: true },
@@ -468,7 +483,7 @@
     }
     for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '[ \\t]*[:%@]?[ \\t]*(\\d+(?:\\.\\d+)?)[ \\t]*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
-    f['Seller'] = seller ? seller[1].replace(/\s+(\(?I\)?\s*)?(pr|p)?ivate\s+(limited|ltd)\b/i, ' Private $3').replace(/\s{2,}/g, ' ').trim() : '';
+    f['Seller'] = seller ? seller[1].replace(/\s+(\(?I\)?\s*)?\bivate\s+(limited|ltd)\b/i, ' Private $2').replace(/\s{2,}/g, ' ').replace(/\.$/, '').trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
     const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
     if (seller && BUYER.test(seller[1])) f['Seller'] = '';
@@ -496,7 +511,7 @@
     const DATE = /\s+(\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})$/;
     for (const k of ['Invoice Date', 'Order Date']) { const t = (f[k] || '').match(/^(\d{1,4}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\s+\d{1,2}[.:]\d{2}/); if (t) f[k] = t[1]; }
     if (!f['Invoice Date'] && f['Invoice No']) { // "DLA-26-27-199 | 03-10-2026": the date next to the invoice number
-      const row = L.find((cs) => cs.some((c) => clean(c.text) === f['Invoice No']));
+      const row = L.find((cs) => cs.some((c) => { const t = clean(c.text); return t === f['Invoice No'] || (t.endsWith(' ' + f['Invoice No']) && /\b(no|number|#)\b/i.test(t)); })); // "Invoice No. : 5730  Dt. : 20/07/2026"
       const unslash = (t) => { const m = t.match(/^(\d{2})[1lI|](\d{2})[1lI|](20\d{2})$/); return m && +m[1] >= 1 && +m[1] <= 31 && +m[2] >= 1 && +m[2] <= 12 ? m[1] + '/' + m[2] + '/' + m[3] : t; };
       const d = row && row.map((c) => unslash(clean(c.text))).find((t) => /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(t));
       if (d) f['Invoice Date'] = d;
@@ -738,7 +753,7 @@
           if (tax == null && taxable != null && total != null && total >= taxable) tax = +(total - taxable).toFixed(2);
           if (/^[A-Za-z]{1,2}\.?$/.test(pending.desc.trim())) pending.desc = ''; // "No." from a 2-line "Sl / No." heading
           r.desc = (r.desc || '').replace(/^[\[\]{}|(*#]+\s*/, '').replace(/§(?=\d)/g, '5').replace(/^[\[({|]*\d{1,3}[\]\)}|\/'!.,:;§{]*\s*(?=[A-Za-z0-9])/, (m) => (/[\s\]\)}|\/'!.,:;§{]$/.test(m) ? '' : m)); // serial number stuck to the description
-          r.desc = (r.desc || '').replace(/\s*@\s*[\d.]*\s*%?\s*$/, '').replace(/\s*\(?\s*serial\s*no.*$/i, '');
+          r.desc = (r.desc || '').replace(/\s*@\s*[\d.]*\s*%?\s*$/, '').replace(/\s*\(?\s*serial\s*no.*$/i, '').replace(/\s*\[\s*SKU\s*#?\s*:?[^\]]*\]?\s*$/i, '');
           const kv = /\b(PART|DESC)\s*:/.test(r.desc || '');
           out.push({ kv, item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
             hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
@@ -750,7 +765,8 @@
           else {
             const sn = (t) => { t = String(t || '').trim(); return /serial\s*no/i.test(t) || /^[\d\s,.()\-]+\)$/.test(t) || (last.serial && /^[\d\s,.()\-]+$/.test(t)); };
             if (r.desc && /serial\s*no/i.test(r.desc)) last.serial = true;
-            if (r.desc && !sn(r.desc)) last.item = clean(last.item + ' ' + r.desc);
+            const note = (t) => /^[\d\s,.\-]*\]\s*$/.test(t) || (/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(t) && /\d/.test(t) && t.split(/\s+/).length <= 5); // "40161]" left from "[ SKU#:", "1 TO 3 June." delivery note
+            if (r.desc && !sn(r.desc) && !note(r.desc.trim())) last.item = clean(last.item + ' ' + r.desc);
             if (r.part && !sn(r.part)) last.part = clean(last.part + ' ' + r.part);
           }
         } else blank++;
@@ -1039,13 +1055,19 @@
         st.classList.remove('err');
         const tag = 'Image ' + (i + 1) + ' of ' + items.length + ': ';
         const status = (t) => { prog.textContent = tag + t; st.textContent = t; };
-        const img = await loadImg(it.url);
-        let deg = it.rotation;
-        if (deg === 'auto') deg = await detectRotation(w, img, status);
-        status('Reading text...');
-        const { data } = await w.recognize(prepCanvas(img, deg, OPT.size), {}, { blocks: true, text: true });
-        it.words = wordsOf(data); it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
-        it.text = data.text;
+        let deg = it.rotation, text;
+        if (it.file.pdfWords) { // PDF with its own text: exact, no OCR needed
+          status('Reading the PDF text...');
+          it.words = it.file.pdfWords.slice(); it.words.slope = 0; deg = 0;
+        } else {
+          const img = await loadImg(it.url);
+          if (deg === 'auto') deg = await detectRotation(w, img, status);
+          status('Reading text...');
+          const { data } = await w.recognize(prepCanvas(img, deg, OPT.size), {}, { blocks: true, text: true });
+          it.words = wordsOf(data); text = data.text;
+        }
+        it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
+        it.text = text != null ? text : (it.rows.cells || []).map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
         it.deg = deg;
         it.done = true;
         const dup = findDuplicate(it);
