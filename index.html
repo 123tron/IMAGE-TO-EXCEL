@@ -101,7 +101,7 @@
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
     <p class="hint"><b>Individual</b> = one Excel file per bill. <b>Joined</b> = one Excel file with <b>every saved bill</b> (saved on the server, so it is the same on every computer). Use "Clear all saved bills" when you want to start a fresh Excel.</p>
-    <p class="hint">The Excel has one sheet, the same as the Items table below: each bill's item lines (Serial No, Part No, Description, Rate, Qty, amounts, HSN, Invoice No, Date, Seller, Courier Date, Courier Address), then that bill's <b>Invoice Total</b> (Quantity, Taxable, Tax and Total added up).</p>
+    <p class="hint">The Excel has one sheet, the same as the Items table below: each bill's item lines (Serial No, Part No, Description, Rate, Qty, amounts, HSN, Invoice No, Date, Seller, Courier Date, Courier Name), then that bill's <b>Invoice Total</b> (Quantity, Taxable, Tax and Total added up).</p>
   </div>
 
   <div id="results"></div>
@@ -382,11 +382,11 @@
   ];
   const HEADINGS = ['Seller', 'Invoice No', 'Invoice Date', 'Customer No', 'Order No', 'Order Date',
     'GSTIN', 'Sales Agent', 'Taxable Amount', 'IGST %', 'CGST %', 'SGST %', 'Tax Amount', 'Gross Amount', 'TCS %', 'Total Amount',
-    'Place of Supply', 'State Code', 'Payment Terms', 'Delivery Terms', 'Forwarder', 'No. of Cartons', 'Page', 'Courier Date', 'Courier Address'];
+    'Place of Supply', 'State Code', 'Payment Terms', 'Delivery Terms', 'Forwarder', 'No. of Cartons', 'Page', 'Courier Date', 'Courier Name'];
   // what the Saved bills table and the Invoices sheet show: Invoice No and Order No joined into one column
   const REF = 'Invoice / Order No';
   const SHOW = HEADINGS.filter((h) => h !== 'Order No').map((h) => (h === 'Invoice No' ? REF : h));
-  const WIDE = ['Bill To Name', 'Bill To Address', 'Seller', 'Courier Address'];
+  const WIDE = ['Bill To Name', 'Bill To Address', 'Seller', 'Courier Name'];
   function getField(f, h) {
     if (h !== REF) return f[h] || '';
     const a = String(f['Invoice No'] || '').trim(), b = String(f['Order No'] || '').trim();
@@ -786,7 +786,7 @@
     d.needIds = withIds(d.bills);
     return d;
   }
-  const billKey = (b) => (invKey(b.fields).length >= 3 ? 'I:' + invKey(b.fields) : 'N:' + b.name + ':' + (b.size || ''));
+  const billKey = (b) => (invKey(b.fields).length >= 3 ? 'I:' + invKey(b.fields) + ':' + sellerKey(b.fields) : 'N:' + b.name + ':' + (b.size || ''));
   // 3-way merge: bills removed here stay removed, bills added on another computer are kept, our new bills are added
   function merge(server) {
     const mine = new Map(saved.map((b) => [b.id, b]));
@@ -946,9 +946,12 @@
   }
   // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
   const invKey = (f) => String((f && f['Invoice No']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  // seller compared loosely: first 6 letters ("Mouser Electronics Indla" = "MOUSER ELECTRONICS INDIA")
+  const sellerKey = (f) => String((f && f['Seller']) || '').toLowerCase().replace(/[^a-z]/g, '').slice(0, 6);
+  const sameBill = (f, g) => invKey(f).length >= 3 && invKey(f) === invKey(g) && sellerKey(f) === sellerKey(g); // same Invoice No + same Seller
   function findDuplicate(it) {
     const k = invKey(it.fields);
-    if (k.length >= 3) { const b = saved.find((x) => invKey(x.fields) === k); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' is already saved (from ' + b.name + ')'; }
+    if (k.length >= 3) { const b = saved.find((x) => sameBill(x.fields, it.fields)); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' from ' + (it.fields['Seller'] || 'the same seller') + ' is already saved (from ' + b.name + ')'; }
     const same = saved.find((x) => x.name === it.name && x.size === it.file.size);
     if (same) return 'this image was already converted';
     return '';
@@ -973,7 +976,7 @@
       data.slice(1).forEach((r) => {
         if (!r.some((v) => String(v).trim())) return;
         const fields = {}; head.forEach((h, i) => { const v = String(r[i] == null ? '' : r[i]); if (h === REF) { if (v) setField(fields, REF, v); } else if (v || !(h in fields)) fields[h] = v; });
-        if (invKey(fields).length >= 3 ? saved.some((b) => invKey(b.fields) === invKey(fields)) : saved.some((b) => b.name === fields['Image'])) { dup++; return; }
+        if (invKey(fields).length >= 3 ? saved.some((b) => sameBill(b.fields, fields)) : saved.some((b) => b.name === fields['Image'])) { dup++; return; }
         const nb = { id: rid(), name: fields['Invoice No'] || fields['Order No'] || ('Row ' + (n + 1)), fields, items: [] }; saved.push(nb); added.push(nb); n++;
       });
       const iws = wb.Sheets['Items'];
@@ -989,17 +992,23 @@
               if (isTot('Invoice Date')) lastB.fields['Total Amount'] = v('Seller');
               else { lastB.fields['Total Amount'] = v('Total'); lastB.fields['Taxable Amount'] = v('Taxable Amount'); lastB.fields['Tax Amount'] = v('Tax Amount'); }
             }
-            return;
+            lastB = null; return;
           }
           if (/^(search|grand)\s*total/i.test(String(r[col('Item Description')] ?? '').trim())) return;
+          if (!r.some((v) => String(v ?? '').trim())) return; // empty line between bills
           const ref = String(r[col('Invoice / Order No', 'Invoice No')] ?? '').trim();
-          if (!ref || /joined\s*total/i.test(ref) || /^invoice\s*total$/i.test(String(r[col('Item Description', 'Item')] ?? '').trim())) return; // skip blank and total rows
-          let b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
-          if (!b && !hasInv && !skip.has(ref)) { // only an Items sheet: the bill comes from its lines
-            const fields = { 'Invoice No': ref, 'Invoice Date': String(r[col('Invoice Date')] ?? '').trim(), 'Seller': String(r[col('Seller')] ?? '').trim(),
-              'Courier Date': String(r[col('Courier Date')] ?? '').trim(), 'Courier Address': String(r[col('Courier Address')] ?? '').trim() };
-            if (invKey(fields).length >= 3 && saved.some((x) => invKey(x.fields) === invKey(fields))) { skip.add(ref); dup++; }
-            else { b = { id: rid(), name: ref, fields, items: [] }; saved.push(b); added.push(b); n++; }
+          if (/joined\s*total/i.test(ref) || /^invoice\s*total$/i.test(String(r[col('Item Description', 'Item')] ?? '').trim())) return; // total rows
+          let b;
+          if (!ref) b = lastB; // 2nd, 3rd... line of the same bill: Invoice No is only on its first line
+          else {
+            const cell = (h) => String(r[col(h)] ?? '').trim();
+            b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref) && (hasInv || sellerKey(x.fields) === sellerKey({ Seller: cell('Seller') })));
+            if (!b && !hasInv && !skip.has(ref + '|' + cell('Seller'))) { // only an Items sheet: the bill comes from its lines
+              const fields = { 'Invoice No': ref, 'Invoice Date': cell('Invoice Date'), 'Seller': cell('Seller'),
+                'Courier Date': cell('Courier Date'), 'Courier Name': cell('Courier Name') || cell('Courier Address') };
+              if (saved.some((x) => sameBill(x.fields, fields))) { skip.add(ref + '|' + cell('Seller')); dup++; }
+              else { b = { id: rid(), name: ref, fields, items: [] }; saved.push(b); added.push(b); n++; }
+            }
           }
           lastB = b || null;
           if (!b) return;
@@ -1081,7 +1090,9 @@
     const bar = document.createElement('div'); bar.className = 'filterbar';
     bar.innerHTML = '<label>Search Item Description <input id="fDesc" type="search" placeholder="e.g. Varistor"></label>' +
       '<label>Search Part No <input id="fPart" type="search" placeholder="e.g. V39ZA05P"></label>' +
-      '<label>From date <input id="fFrom" type="date"></label><label>To date <input id="fTo" type="date"></label>' +
+      '<label>Search Seller <input id="fSeller" type="search" placeholder="e.g. Mouser"></label>' +
+      '<label>From Inv Date <input id="fFrom" type="date"></label><label>To Inv Date <input id="fTo" type="date"></label>' +
+      '<label>From Courier Date <input id="fCFrom" type="date"></label><label>To Courier Date <input id="fCTo" type="date"></label>' +
       '<button id="fReset" class="small">Show all</button><span id="fCount" class="hint"></span>';
     c2.appendChild(bar);
     const w2 = document.createElement('div'); w2.className = 'tablewrap';
@@ -1090,10 +1101,15 @@
     bar.querySelector('#fPart').value = itemView.part;
     bar.querySelector('#fDesc').oninput = (e) => { itemView.desc = e.target.value; drawItems(w2); };
     bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(w2); };
-    bar.querySelector('#fFrom').value = itemView.from; bar.querySelector('#fTo').value = itemView.to;
-    bar.querySelector('#fFrom').onchange = (e) => { itemView.from = e.target.value; itemView.only = null; drawItems(w2); };
-    bar.querySelector('#fTo').onchange = (e) => { itemView.to = e.target.value; itemView.only = null; drawItems(w2); };
-    bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; itemView.from = ''; itemView.to = ''; ['#fDesc', '#fPart', '#fFrom', '#fTo'].forEach((q) => { bar.querySelector(q).value = ''; }); drawItems(w2); };
+    const FILT = { '#fSeller': 'seller', '#fFrom': 'from', '#fTo': 'to', '#fCFrom': 'cfrom', '#fCTo': 'cto' };
+    Object.entries(FILT).forEach(([q, k]) => {
+      const el = bar.querySelector(q); el.value = itemView[k];
+      el.oninput = el.onchange = (e) => { if (itemView[k] === e.target.value) return; itemView[k] = e.target.value; itemView.only = null; drawItems(w2); };
+    });
+    bar.querySelector('#fReset').onclick = () => {
+      Object.assign(itemView, { desc: '', part: '', sort: '', only: null, seller: '', from: '', to: '', cfrom: '', cto: '' });
+      ['#fDesc', '#fPart'].concat(Object.keys(FILT)).forEach((q) => { bar.querySelector(q).value = ''; }); drawItems(w2);
+    };
     drawItems(w2);
     const sb = document.createElement('div'); sb.className = 'savebar';
     sb.innerHTML = '<button id="saveBtn" class="big primary">&#128190; Save</button><span id="saveInfo" class="hint">Click any value to change it, then click Save.</span>';
@@ -1118,8 +1134,8 @@
   }
   // bill date in any of the bill formats -> 'YYYY-MM-DD' (same as the date boxes); '' when it can't be read
   const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-  function billDate(b) {
-    const t = String(b.fields['Invoice Date'] || b.fields['Order Date'] || '').trim();
+  function billDate(b, courier) {
+    const t = String((courier ? b.fields['Courier Date'] : b.fields['Invoice Date'] || b.fields['Order Date']) || '').trim();
     let d, m, y, k;
     if ((k = t.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/))) [y, m, d] = [+k[1], +k[2], +k[3]];        // 2026-11-27
     else if ((k = t.match(/^(\d{1,2})[-\/. ]([A-Za-z]{3})[A-Za-z]*[-\/., ]+(\d{2,4})/))) [d, m, y] = [+k[1], MON[k[2].toLowerCase()], +k[3]]; // 16-Nov-2026, 21-Oct-26
@@ -1130,8 +1146,12 @@
     return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
   }
   // bills inside the From / To dates (no dates chosen = every bill)
-  const inDates = (list) => (!itemView.from && !itemView.to ? list : list.filter((b) => { const d = billDate(b); return d && (!itemView.from || d >= itemView.from) && (!itemView.to || d <= itemView.to); }));
-  const itemView = { desc: '', part: '', sort: '', only: null, from: '', to: '' }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
+  const inRange = (d, a, z) => (!a && !z) || (d && (!a || d >= a) && (!z || d <= z));
+  const sellerHit = (b) => { const q = String(itemView.seller || '').toLowerCase().replace(/[^a-z0-9]/g, ''); return !q || String(b.fields['Seller'] || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(q); };
+  // bills that pass the Seller / Inv Date / Courier Date filters (nothing chosen = every bill)
+  const inDates = (list) => list.filter((b) => sellerHit(b) && inRange(billDate(b), itemView.from, itemView.to) && inRange(billDate(b, true), itemView.cfrom, itemView.cto));
+  const filtered = () => !!(itemView.seller || itemView.from || itemView.to || itemView.cfrom || itemView.cto);
+  const itemView = { desc: '', part: '', sort: '', only: null, seller: '', from: '', to: '', cfrom: '', cto: '' }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
   const billNo = {
     get: (b) => billRef(b),
     set: (b, v) => { if (!String(b.fields['Invoice No'] || '').trim() && String(b.fields['Order No'] || '').trim()) b.fields['Order No'] = v; else b.fields['Invoice No'] = v; },
@@ -1151,7 +1171,7 @@
     { h: 'Invoice Date', bill: { get: (b) => b.fields['Invoice Date'] || b.fields['Order Date'] || '', set: (b, v) => { b.fields['Invoice Date'] = v; } } },
     { h: 'Seller', bill: { get: (b) => b.fields['Seller'] || '', set: (b, v) => { b.fields['Seller'] = v; } }, wide: true },
     { h: 'Courier Date', bill: { get: (b) => b.fields['Courier Date'] || '', set: (b, v) => { b.fields['Courier Date'] = v; } } },
-    { h: 'Courier Address', bill: { get: (b) => b.fields['Courier Address'] || '', set: (b, v) => { b.fields['Courier Address'] = v; } }, wide: true },
+    { h: 'Courier Name', bill: { get: (b) => b.fields['Courier Name'] || b.fields['Courier Address'] || '', set: (b, v) => { b.fields['Courier Name'] = v; delete b.fields['Courier Address']; } }, wide: true },
   ];
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
   const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
@@ -1168,6 +1188,7 @@
     if (cmp) groups.sort((g, h) => cmp(g.show[0], h.show[0]));
     groups.forEach(({ b, its, show }) => {
       if (rows.length) rows.push({ kind: 'gap' });
+      show.forEach((r, k) => { r.first = k === 0; }); // Invoice No, Date, Seller, Courier only on the bill's first line
       rows.push(...show);
       const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
       const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total') ?? (fv('Taxable Amount') ?? sumOf(its, 'taxable')), qty: sumOf(its, 'qty') };
@@ -1184,7 +1205,7 @@
   }
   function cellText(r, c) {
     if (r.kind === 'gap') return '';
-    if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.x.sno || r.i);
+    if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? (r.first ? c.bill.get(r.b) : '') : String(r.x.sno || r.i);
     // total line: "Invoice Total" and the sums of Quantity, Taxable, Tax and Total under their columns
     if (c.k === 'item') return r.label;
     if (['qty', 'taxable', 'tax', 'total'].includes(c.k) && r.v[c.k] != null) return c.m(r.v[c.k]);
@@ -1215,7 +1236,9 @@
     const nLines = rows.filter((r) => r.kind === 'row').length;
     $('fCount').textContent = search ? nLines + ' line(s) found in ' + new Set(rows.filter((r) => r.b && r.kind === 'row').map((r) => r.b.id)).size + ' bill(s)'
       : itemView.only ? 'Showing only the bill(s) you just converted. Click "Show all" to see every bill.' : '';
-    if (itemView.from || itemView.to) $('fCount').textContent += (search ? ' ' : '') + dated.length + ' bill(s) between ' + (itemView.from || 'start') + ' and ' + (itemView.to || 'today') + '. Download Joined gives only these.';
+    if (filtered()) $('fCount').textContent = (search ? $('fCount').textContent + ' ' : '') + dated.length + ' bill(s) match' + (itemView.seller ? ' seller "' + itemView.seller + '"' : '') +
+      (itemView.from || itemView.to ? ', Inv Date ' + (itemView.from || 'start') + ' to ' + (itemView.to || 'today') : '') +
+      (itemView.cfrom || itemView.cto ? ', Courier Date ' + (itemView.cfrom || 'start') + ' to ' + (itemView.cto || 'today') : '') + '. Download Joined gives only these.';
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
@@ -1247,7 +1270,7 @@
         const v = cellText(r, c);
         if (r.kind === 'row') {
           if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
-          else if (c.bill) edit(td, v, (t) => c.bill.set(r.b, t));
+          else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
           if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's Taxable / Tax / Total here
@@ -1352,7 +1375,7 @@
   };
   $('joinedBtn').onclick = () => {
     const list = inDates(saved); // From / To dates chosen: only those bills
-    if (!list.length) { if (saved.length) alert('No bills between the chosen dates.'); return; }
+    if (!list.length) { if (saved.length) alert('No bills match the chosen Seller / dates.'); return; }
     const wb = XLSX.utils.book_new();
     addSheets(wb, list);
     XLSX.writeFile(wb, 'joined_' + list.length + '_bills' + (itemView.from || itemView.to ? '_' + (itemView.from || 'start') + '_to_' + (itemView.to || 'today') : '') + '.xlsx');
