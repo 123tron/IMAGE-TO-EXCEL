@@ -1368,14 +1368,10 @@
   // "Nanotronics_purchase_01-12-26": today's date as dd-mm-yy (a file name can't have "/")
   const dlName = () => { const d = new Date(), p2 = (n) => String(n).padStart(2, '0'); return 'Nanotronics_purchase_' + p2(d.getDate()) + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getFullYear() % 100); };
   $('indivBtn').onclick = async () => {
-    const list = items.filter((x) => x.rows && !x.dup), used = new Set();
-    for (const [k, it] of list.entries()) {
+    for (const it of items.filter((x) => x.rows && !x.dup)) {
       const wb = XLSX.utils.book_new();
       addSheets(wb, [it]);
-      let tag = list.length > 1 ? '_' + (baseName(String(it.fields['Invoice No'] || '')).replace(/\s+/g, '') || String(k + 1)) : ''; // 2+ bills: add the invoice no so the files don't clash
-      while (used.has(tag)) tag += '_' + (k + 1);
-      used.add(tag);
-      XLSX.writeFile(wb, dlName() + '_Ind' + tag + '.xlsx');
+      XLSX.writeFile(wb, dlName() + '_Ind.xlsx'); // same name for every bill: the browser adds (1), (2) itself
       await new Promise((r) => setTimeout(r, 400)); // let the browser start each download
     }
   };
