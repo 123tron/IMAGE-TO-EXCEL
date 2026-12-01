@@ -173,7 +173,9 @@
     });
   }
   function addImages(list) {
+    let same = 0;
     for (const f of list) {
+      if (items.some((x) => x.name === f.name && x.file.size === f.size)) { same++; continue; } // the same photo picked twice
       const it = { file: f, url: URL.createObjectURL(f), name: f.name, rotation: 'auto', rows: null };
       const el = document.createElement('div');
       el.className = 'file';
@@ -190,6 +192,7 @@
       items.push(it);
     }
     refresh();
+    if (same && !busy) $('progress').textContent += ' (' + same + ' file(s) skipped: already in the list above.)';
   }
   function refresh() {
     $('convertBtn').disabled = items.length === 0;
