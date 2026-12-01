@@ -991,7 +991,7 @@
             }
             return;
           }
-          if (/^search\s*total/i.test(String(r[col('Item Description')] ?? '').trim())) return;
+          if (/^(search|grand)\s*total/i.test(String(r[col('Item Description')] ?? '').trim())) return;
           const ref = String(r[col('Invoice / Order No', 'Invoice No')] ?? '').trim();
           if (!ref || /joined\s*total/i.test(ref) || /^invoice\s*total$/i.test(String(r[col('Item Description', 'Item')] ?? '').trim())) return; // skip blank and total rows
           let b = added.find((x) => [x.fields['Invoice No'], x.fields['Order No'], x.name].some((v) => v && String(v).trim() === ref));
@@ -1156,6 +1156,13 @@
     });
     return rows;
   }
+  // 2 or more bills: one more line adding up every bill's Invoice Total (Quantity, Taxable, Tax, Total)
+  function withGrand(rows) {
+    const tots = rows.filter((r) => r.kind === 'total' && r.b);
+    if (tots.length < 2) return rows;
+    const add = (k) => { const v = tots.filter((r) => r.v[k] != null); return v.length ? +v.reduce((a, r) => a + Number(r.v[k]), 0).toFixed(3) : null; };
+    return rows.concat({ kind: 'gap' }, { kind: 'total', label: 'Grand Total (' + tots.length + ' bills)', v: { qty: add('qty'), taxable: add('taxable'), tax: add('tax'), total: add('total') } });
+  }
   function cellText(r, c) {
     if (r.kind === 'gap') return '';
     if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.x.sno || r.i);
@@ -1170,7 +1177,7 @@
     const search = !!(fd || fp || itemView.sort);
     const bills = itemView.only && !search ? saved.filter((b) => itemView.only.has(b.id)) : saved;
     let rows = [];
-    if (!search) rows = billRows(bills); // bill by bill: its item lines, then its Invoice Total
+    if (!search) rows = withGrand(billRows(bills)); // bill by bill: its item lines, then its Invoice Total; Grand Total at the end
     else { // search / sort: the matching lines of each bill, then that bill's own Invoice Total (no total across bills)
       const keep = (x) => (!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp));
       const cmp = itemView.sort ? (a, c) => {
@@ -1305,7 +1312,7 @@
     return out;
   }
   function addSheets(wb, list) {
-    const ir = billRows(list); // same columns as the page: each bill's lines, then its Invoice Total
+    const ir = withGrand(billRows(list)); // same columns as the page: each bill's lines, then its Invoice Total, then the Grand Total
     if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)].concat(ir.map((r) => VIEW_COLS.map((c) => cellText(r, c))))), 'Items'); // first sheet
     if (!ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)]), 'Items'); // a bill with no item lines: empty sheet with the headings
 
