@@ -312,13 +312,13 @@
 
   // ---------- words -> table rows ----------
   function toRows(words) {
+    const slope = Math.abs(words.slope || 0) >= 0.02 ? words.slope : 0; // read before filter() (the copy loses .slope); only a clearly tilted photo is corrected, a small tilt estimate is often wrong
     words = words.filter((w) => (w.conf > (w.text.length <= 2 ? 55 : 25) || (w.text.length >= 4 && /[A-Za-z0-9]{3,}/.test(w.text) && (w.text.match(/[A-Za-z0-9]/g) || []).length >= w.text.length * 0.6)) && !/^[|_\-—=~.,:;'"`\\/]+$/.test(w.text));
     if (!words.length) return [];
     const hs = words.map((w) => w.y1 - w.y0).sort((a, b) => a - b);
     const medH = hs[hs.length >> 1] || 10;
     // group into rows: walk left to right and follow each row's own height,
     // so tilted / curved photos still keep a row together
-    const slope = words.slope || 0;
     const ws = words.slice().sort((a, b) => a.x0 - b.x0);
     const lines = [];
     for (const w of ws) {
@@ -516,6 +516,10 @@
       const d = row && row.map((c) => unslash(clean(c.text))).find((t) => /^\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4}$/.test(t));
       if (d) f['Invoice Date'] = d;
     }
+    if (!f['Invoice Date']) { // "0913/26-27 dt. 30-Nov-26"
+      const m = all.match(/\b(?:dt|dated)\.?\s*:?\s*(\d{1,2}[-\/.](?:\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\b/i);
+      if (m) f['Invoice Date'] = m[1];
+    }
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
     const pg = all.match(/\bpage\s*\d+\s*of\s*\d+/i); f['Page'] = pg ? pg[0] : '';
@@ -569,6 +573,14 @@
 
   // ---------- pick out the item lines (description, qty, rate, amount) ----------
   const KV_LINE = /^\W*(CUST|MFG|NS-?PID|M-?PID|C[O0]{2}|LOT\s*QTY|ECCN|HTSUS|DATE\s*CODE|ROHS)\b/i;
+  // Part No from a photo: "576-V3SZADSP V33ZA05P 585-" -> "V33ZA05P" (keep the maker's part no, drop the shop's own no and bits of the next line)
+  function tidyPart(x) {
+    let ts = String(x.part || '').split(/\s+/).map((t) => t.replace(/^[a-z]+(?=[A-Z0-9])/, '')).filter((t) => t && !/-$/.test(t) && /\d/.test(t) && /^[A-Za-z0-9\-+./#]+$/.test(t) && t.length >= 4);
+    const bare = ts.filter((t) => !/^[\d§]{3}-/.test(t));
+    if (bare.length && bare.length < ts.length) ts = bare; // "576-..." is the shop's (Mouser) number when the maker's number is there too
+    ts = ts.filter((t, k) => !ts.some((u, j) => j !== k && u.length > t.length && u.toUpperCase().endsWith(t.toUpperCase()))); // "11606EUA+T" inside "MAX11606EUA+T"
+    if (ts.length) x.part = ts.join(' ');
+  }
   // DigiKey style "PART: F1957-ND  DESC: VARISTOR ...  NS-PID: V39ZA05P  HTSUS: 8533.40.4000": split into description, part no, HSN
   function kvItem(x) {
     const isKv = x.kv; delete x.kv; if (!isKv) return;
@@ -743,7 +755,14 @@
             const want = qty * rate;
             if (taxable == null || Math.abs(taxable - want) > Math.max(1, want * 0.01)) {
               const hit = L[j].map((c) => toNum(c.text)).filter((n) => n != null).find((n) => Math.abs(n - want) <= Math.max(1, want * 0.01));
-              taxable = hit != null ? hit : +want.toFixed(2);
+              const q2 = taxable != null && rate ? taxable / rate : null, r2 = taxable != null && qty ? taxable / qty : null;
+              const whole = (v) => v != null && v >= 1 && Math.abs(v - Math.round(v)) < 0.001;
+              const cents = (v) => v != null && Math.abs(v * 100 - Math.round(v * 100)) < 0.001;
+              if (hit != null) taxable = hit;
+              // the Amount column is the clearest print: a misread qty ("50,000" for 50) or rate ("8.00" for 28.00, "5.60" for 5.50) is fixed from it
+              else if (whole(q2) && String(Math.round(q2)).length < String(Math.round(qty)).length && String(Math.round(qty)).startsWith(String(Math.round(q2)))) qty = Math.round(q2);
+              else if ((cents(r2) && Math.abs(r2 - rate) <= Math.max(0.15, rate * 0.25)) || (cents(r2) && r2 > rate && r2.toFixed(2).endsWith(rate.toFixed(2)))) rate = +r2.toFixed(2);
+              else taxable = +want.toFixed(2);
             }
           } else if (qty == null && rate && taxable != null) {
             const q = taxable / rate; if (Math.abs(q - Math.round(q)) < 0.02) qty = Math.round(q); // qty not readable: taxable / rate
@@ -771,7 +790,7 @@
           }
         } else blank++;
       }
-      out.forEach(kvItem);
+      out.forEach(kvItem); out.forEach(tidyPart);
       // drop junk lines (like "[" or a misread Total line): need a real word or a part number
       const good = out.filter((x) => (/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) || /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || (/^\d{4,8}$/.test(x.hsn) && (x.qty != null || x.taxable != null)))
         .filter((x, k, arr) => !(k > 0 && x.qty == null && x.rate == null && !/^\d{4,8}$/.test(x.hsn) && (types.has('qty') || types.has('rate')))); // a later line with no qty, rate or HSN is a total line
