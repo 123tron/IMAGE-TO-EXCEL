@@ -40,6 +40,8 @@
   th { background:#e8f3ed; border:1px solid #cfdcd5; padding:5px 8px; white-space:nowrap; text-align:left; position:sticky; top:0; }
   button.small { padding:6px 12px; border-radius:6px; border:1px solid #9fb5aa; background:#fff; cursor:pointer; }
   tr.total td { font-weight:700; background:#fff6d6; }
+  td.edit { cursor:text; } td.edit:hover { outline:1px dashed #9fb5aa; } td.edit:focus { outline:2px solid #2f7d5b; background:#f3fbf6; }
+  .savebar { display:flex; gap:14px; align-items:center; margin-top:14px; } .hint.ok { color:#1d7a46; font-weight:600; } .hint.bad { color:#b3261e; font-weight:600; }
   td.joined { font-weight:700; background:#fff6d6; }
   .filterbar { display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin:4px 0 10px; font-size:13px; }
   .filterbar input { margin-left:6px; padding:6px 8px; border:1px solid #9fb5aa; border-radius:6px; width:200px; }
@@ -1067,6 +1069,26 @@
     bar.querySelector('#fPart').oninput = (e) => { itemView.part = e.target.value; drawItems(w2); };
     bar.querySelector('#fReset').onclick = () => { itemView.desc = ''; itemView.part = ''; itemView.sort = ''; itemView.only = null; bar.querySelector('#fDesc').value = ''; bar.querySelector('#fPart').value = ''; drawItems(w2); };
     drawItems(w2);
+    const sb = document.createElement('div'); sb.className = 'savebar';
+    sb.innerHTML = '<button id="saveBtn" class="big primary">&#128190; Save</button><span id="saveInfo" class="hint">Click any value to change it, then click Save.</span>';
+    c2.appendChild(sb);
+    sb.querySelector('#saveBtn').onmousedown = (e) => e.preventDefault(); // keep the cell being typed in until Save reads it
+    sb.querySelector('#saveBtn').onclick = saveAll;
+    if (unsaved) markUnsaved();
+  }
+  let unsaved = false;
+  function markUnsaved() { unsaved = true; const i = $('saveInfo'); if (i) { i.textContent = 'Changes not saved yet. Click Save.'; i.className = 'hint bad'; } }
+  async function saveAll() {
+    if (document.activeElement && document.activeElement.isContentEditable) document.activeElement.blur(); // keep the value being typed
+    const info = $('saveInfo'), btn = $('saveBtn'); if (btn) btn.disabled = true;
+    saveLocal();
+    if (!online) await connect(false).catch(() => {});
+    if (online) { clearTimeout(pushTimer); pushTimer = null; await pushNow(); while (pushing) await new Promise((r) => setTimeout(r, 100)); }
+    const ok = online && !$('syncInfo').classList.contains('bad');
+    unsaved = !ok;
+    const i2 = $('saveInfo'), b2 = $('saveBtn');
+    if (i2) { i2.textContent = ok ? 'Saved on the server at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '. Every computer will see it.' : 'Could not reach the server. Saved in this browser only; click Save again.'; i2.className = ok ? 'hint ok' : 'hint bad'; }
+    if (b2) b2.disabled = false;
   }
   const itemView = { desc: '', part: '', sort: '', only: null }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
   const billNo = {
@@ -1105,7 +1127,7 @@
   }
   function cellText(r, c) {
     if (r.kind === 'gap') return '';
-    if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.i);
+    if (r.kind === 'row') return c.k ? (c.m ? c.m(r.x[c.k]) : r.x[c.k] || '') : c.bill ? c.bill.get(r.b) : String(r.x.sno || r.i);
     // total line: only "Invoice Total" and the amount, at the right end
     const ci = VIEW_COLS.indexOf(c);
     if (ci === VIEW_COLS.length - 1) return r.v.total != null ? money(r.v.total) : '';
@@ -1149,8 +1171,10 @@
     });
     if (!rows.length) { const td = t2.insertRow().insertCell(); td.colSpan = VIEW_COLS.length; td.textContent = search ? 'No matching items.' : 'No item lines yet.'; }
     const edit = (td, v, save) => {
-      td.contentEditable = 'true';
-      td.onblur = () => { const t = td.textContent.trim(); if (t === String(v)) return; save(t); persist(); renderResults(); };
+      td.contentEditable = 'true'; td.classList.add('edit');
+      td.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); td.blur(); } };
+      td.oninput = () => markUnsaved();
+      td.onblur = () => { const t = td.textContent.trim(); if (t === String(v)) return; save(t); persist(); renderResults(); markUnsaved(); };
     };
     rows.forEach((r) => {
       const tr = t2.insertRow();
@@ -1163,6 +1187,7 @@
         if (r.kind === 'row') {
           if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
           else if (c.bill) edit(td, v, (t) => c.bill.set(r.b, t));
+          else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
           if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); // fix the bill's total here
         }
