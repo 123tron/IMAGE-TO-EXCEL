@@ -586,6 +586,22 @@
       f['Seller'] = caps.slice(0, 2).join(' ');
     }
     if (!f['Seller']) f['Seller'] = top.find((t) => /\b(enterprises?|traders|agencies|industries|electronics?|technologies|systems|devices|couriers?)\b/i.test(t) && !PLACE.test(t)) || '';
+    { // bank "A/c Holder's Name : MICRO COMPONENTS" is printed clearly: use it when the top name came out garbled
+      let hold = '';
+      for (let i = 0; i < L.length && !hold; i++) for (const c of L[i]) {
+        const t = clean(c.text), m = t.match(/^a\s*[\/l1i|]?\s*c\.?\s*holder'?s?\s*name\s*:?\s*(.*)$/i);
+        if (!m) continue;
+        const ok = (v) => { v = clean(v).replace(/^:\s*/, ''); return /[A-Za-z]{3}/.test(v) && !BUYER.test(v) && !/\b(bank|branch|ifsc?|a\/?c)\b/i.test(v) ? v : ''; };
+        hold = ok(m[1]);
+        if (!hold) { const r = L[i].filter((x) => x.x0 >= c.x1 - 2).sort((a, b) => a.x0 - b.x0)[0]; if (r) hold = ok(r.text); }
+        if (!hold && L[i + 1]) { const b = L[i + 1].find((x) => x.x0 < c.x1 + 40 && x.x1 > c.x0 - 40); if (b) hold = ok(b.text); }
+        if (hold) break;
+      }
+      const words = (t) => new Set(String(t || '').toLowerCase().match(/[a-z]{4,}/g) || []);
+      const hw = words(hold);
+      if (hold && (!f['Seller'] || ![...words(f['Seller'])].some((w) => hw.has(w)))) f['Seller'] = hold;
+    }
+    if (f['Seller']) f['Seller'] = f['Seller'].replace(/\s*\(?\b(19|20)\d{2}\s*-\s*\d{2,4}\)?\s*$/, '').trim(); // "MICRO COMPONENTS 2025-26"
     // "DLA-26-27-199 03-10-2026": a date stuck to the invoice number goes to Invoice Date
     const DATE = /\s+(\d{1,2}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})$/;
     for (const k of ['Invoice Date', 'Order Date']) { const t = (f[k] || '').match(/^(\d{1,4}[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\s+\d{1,2}[.:]\d{2}/); if (t) f[k] = t[1]; }
@@ -1199,7 +1215,7 @@
     // leftovers of the Sl No column: "4(100uf" (row 4) -> "100uf", "g|4148" -> "4148"
     it.items.forEach((x, i) => {
       const n = String(x.sno || i + 1);
-      x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^[A-Za-z]?[|!]\s*(?=\w)/, '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
+      x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^\S?[|!]\s*(?=\w)/, '').replace(new RegExp('^' + n + '[1lI|!](?=[A-Z]{2})'), '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
     });
   }
   // "Transport Charges 120.00" printed under the items (not as an item line): add it as a line,
