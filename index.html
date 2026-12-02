@@ -1057,6 +1057,20 @@
   function findDuplicate(it) {
     const k = invKey(it.fields);
     if (k.length >= 3) { const b = saved.find((x) => sameBill(x.fields, it.fields)); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' from ' + (it.fields['Seller'] || 'the same seller') + ' is already saved (from ' + b.name + ')'; }
+    // same item lines as a saved bill (descriptions, ignoring spaces/case) = the same bill read again,
+    // even when the Invoice No or Seller was read a little differently
+    const dk = (x) => String(x.item || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const mine = (it.items || []).map(dk).filter((t) => t.length >= 3);
+    if (mine.length) {
+      const b = saved.find((x) => {
+        const theirs = new Set((x.items || []).map(dk).filter((t) => t.length >= 3));
+        if (!theirs.size) return false;
+        const hit = mine.filter((t) => theirs.has(t)).length;
+        const sameInv = k.length >= 3 && invKey(x.fields) === k;
+        return sameInv ? hit >= Math.ceil(mine.length / 2) : (mine.length >= 2 && hit === mine.length && theirs.size === mine.length);
+      });
+      if (b) return 'the same item lines' + (k.length >= 3 && invKey(b.fields) === k ? ' and Invoice No ' + it.fields['Invoice No'] : '') + ' are already saved (from ' + b.name + ', Invoice No ' + (b.fields['Invoice No'] || '-') + ')';
+    }
     const same = saved.find((x) => x.name === it.name && x.size === it.file.size);
     if (same) return 'this image was already converted';
     return '';
@@ -1214,7 +1228,8 @@
         ? 'ERROR: duplicate bill, not added: ' + dups.join(', ') + '. This invoice is already saved.' + (converted ? ' The other ' + converted + ' bill(s) were converted.' : '')
         : 'Finished! Check the details below (click any value to fix it), then download.';
       const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
-      if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now in ' + g.length + ' bills, search it to see every bill)').join(', ') + '.';
+      if (joinedNow.length && !dups.length) prog.textContent = 'Finished! ' + joinedNow.length + ' item(s) were also bought in an earlier bill: ' +
+        joinedNow.slice(0, 3).map((g) => g[0].x.item).join(', ') + (joinedNow.length > 3 ? ' and ' + (joinedNow.length - 3) + ' more' : '') + '. Search an item to see every bill.';
       saved.forEach((b) => delete b.fresh);
       // converted photos leave the upload list (duplicates stay, so their error can be seen)
       for (const it of items.filter((x) => x.done && !x.dup)) { recent.push(it); it.el.remove(); items.splice(items.indexOf(it), 1); URL.revokeObjectURL(it.url); }
