@@ -159,8 +159,7 @@
       <button id="importBtn" class="small">Add an old Joined Excel file</button>
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
-    <p class="hint"><b>Individual</b> = one Excel file per bill. <b>Joined</b> = one Excel file with <b>every saved bill</b> (saved on the server, so it is the same on every computer). Use "Clear all saved bills" when you want to start a fresh Excel.</p>
-    <p class="hint">The Excel has one sheet, the same as the Items table below: each bill's item lines (Serial No, Part No, Description, Rate, Qty, amounts, HSN, Invoice No, Date, Seller, Courier Date, Courier Name), then that bill's <b>Invoice Total</b> (Quantity, Taxable, Tax and Total added up).</p>
+    
   </div>
 
   <div id="results"></div>
@@ -957,7 +956,7 @@
     catch (e) { try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, fields: b.fields, items: [] })))); } catch (e2) {} }
   }
   function refreshSavedInfo() {
-    $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> (these all go into Download Joined)';
+    $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> ';
     $('downloads').style.display = saved.length || items.some((x) => x.rows) ? 'block' : 'none';
   }
   function persist(now) {
