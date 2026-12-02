@@ -272,6 +272,10 @@
       el.querySelector('select').onchange = (e) => { it.rotation = e.target.value === 'auto' ? 'auto' : +e.target.value; };
       el.querySelector('.x').onclick = () => { items.splice(items.indexOf(it), 1); el.remove(); refresh(); };
       it.el = el;
+      if (saved.some((b) => b.name === f.name && b.size === f.size)) { // this exact file was converted before
+        el.classList.add('duplicate'); const st = el.querySelector('.st'); st.classList.add('err');
+        st.textContent = 'Already saved: this same file was converted before. Remove it with ×.';
+      }
       $('files').appendChild(el);
       items.push(it);
     }
@@ -1198,6 +1202,24 @@
       x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^[A-Za-z]?[|!]\s*(?=\w)/, '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
     });
   }
+  // "Transport Charges 120.00" printed under the items (not as an item line): add it as a line,
+  // so the item lines add up to the bill's Taxable / Total (only when the numbers really match)
+  function addCharges(it) {
+    const f = it.fields || {}, xs = it.items, n = (v) => (typeof v === 'number' ? v : toNum(v)) || 0;
+    const billTx = n(f['Taxable Amount']); if (!billTx) return;
+    const sumTx = xs.reduce((t, x) => t + n(x.taxable), 0), gap = Math.round((billTx - sumTx) * 100) / 100;
+    if (gap <= 0) return;
+    const re = /\b((?:transport(?:ation)?|freight|courier|packing|forwarding|handling|delivery|shipping|postage)(?:\s*(?:&|and)\s*\w+)?\s*charges?)\s*:?\s*(?:rs\.?|₹|inr)?\s*([\d,]+\.\d{1,2})\b/ig;
+    let m; const text = String(it.text || '');
+    while ((m = re.exec(text))) {
+      const amt = toNum(m[2]);
+      if (!amt || Math.abs(amt - gap) > 1 || xs.some((x) => /charge/i.test(x.item) && Math.abs(n(x.taxable) - amt) < 1)) continue;
+      const tax = Math.round(n(f['Tax Amount']) * amt / billTx * 100) / 100; // same GST % as the rest of the bill
+      const name = m[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase());
+      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax, total: Math.round((amt + tax) * 100) / 100 });
+      return;
+    }
+  }
   $('convertBtn').onclick = async () => {
     if (busy || !items.length) return;
     busy = true; $('convertBtn').disabled = true;
@@ -1226,6 +1248,7 @@
         it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
         if (it.items && it.items.length) cleanDescs(it);
         it.text = text != null ? text : (it.rows.cells || []).map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
+        if (it.items && it.items.length) addCharges(it);
         it.deg = deg;
         it.done = true;
         const dup = findDuplicate(it);
