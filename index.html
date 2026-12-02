@@ -15,6 +15,7 @@
     --head-bg:#f5f7fa; --head-ink:#374151;
     --ok:#166534; --ok-bg:#f0fdf4; --ok-line:#bbf7d0;
     --bad:#9f1d1d; --bad-bg:#fdf2f2; --bad-line:#f5c2c2; --bad-strong:#e08a8a;
+    --warn-bg:#fff8db; --warn-line:#f2c94c; --warn-ink:#8a5a00;
     --total-bg:#faf6ec; --total-line:#e9dcb8;
     --drop-line:#aab7c8; --drop-bg:#f9fafb;
     --radius:12px; --shadow:0 1px 2px rgba(17,24,39,.04), 0 4px 14px rgba(17,24,39,.05);
@@ -99,6 +100,9 @@
   th { position:sticky; top:0; z-index:1; padding:9px 10px; background:var(--head-bg); border-bottom:1px solid var(--line); border-right:1px solid var(--line2); color:var(--head-ink); font-size:12px; font-weight:600; text-align:left; white-space:nowrap; }
   td { padding:7px 10px; border-bottom:1px solid var(--line2); border-right:1px solid var(--line2); white-space:nowrap; min-width:30px; color:var(--text); }
   td.rtot { text-align:right; }
+  table tr td.warn, table tr.total td.warn { background:var(--warn-bg); box-shadow:inset 0 0 0 2px var(--warn-line); }
+  td.warn::after { content:' \26A0'; color:var(--warn-ink); font-size:12px; }
+  .warnnote { position:sticky; left:0; margin:0 0 10px; padding:8px 12px; border-radius:8px; background:var(--warn-bg); border:1px solid var(--warn-line); color:var(--warn-ink); font-size:13px; }
   th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
   td.wrapcell { white-space:normal; min-width:220px; max-width:300px; line-height:1.35; }
   tbody tr:hover td, table tr:hover td { background:var(--drop-bg); }
@@ -469,11 +473,11 @@
   // ---------- pick invoice fields out of the text ----------
   const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
   const LABELS = [
-    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|nr|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true },
-    { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*d[ao0][tl1i][e3c]|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true }, // "Invoice Dale": OCR misreads of "Date" too
+    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|nr|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true, id: true },
+    { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*d[ao0][tl1i][e3c]|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true, date: true }, // "Invoice Dale": OCR misreads of "Date" too
     { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
-    { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
+    { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true, date: true },
     { name: 'Sales Agent', re: /\bsales\s*(agent|person|executive)\s*:?/i, dir: 'below' },
     { name: 'Taxable Amount', re: [/\btaxable\s*(amount|value)\s*:?/i, /\bsub\s*-?\s*total\s*:?/i], dir: 'below', num: true },
     { name: 'Tax Amount', re: [/\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, /^\W{0,2}gst\s*:?$/i], dir: 'below', num: true },
@@ -512,6 +516,9 @@
   const OWN_PAN = /AXQPP3612E/; // your own company's PAN (Nanotronics): its GSTIN is the buyer's, never the seller's
   const BT_JUNK = /^(gst(in)?|gst\s*no|pan|state|place\s*of\s*supply|ph(one)?|mob(ile)?|tel|e-?mail|contact|cin|kind\s*attn|p\.?\s?o\.?\s*(no|date))\b/i;
 
+  // a value must look like what its label asks for: a date for a date label, a short code (not a sentence) for a number label
+  const LDATE = /\d{1,4}\s*[-\/.]\s*(\d{1,2}|[A-Za-z]{3,9})\s*[-\/.,]\s*\d{2,4}|\b[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{2,4}|\b\d{1,2}(st|nd|rd|th)?\s+[A-Za-z]{3,9},?\s+\d{2,4}/;
+  const SENT = /\b(the|is|are|will|shall|any|our|your|we|you)\b/i;
   function extractFields(rows) {
     const L = rows.cells || [], H = rows.medH || 10, f = {};
     const overlap = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > -H;
@@ -522,7 +529,7 @@
       outer: for (let i = 0; i < L.length; i++) for (const c of L[i]) {
         const m = c.text.match(re); if (!m) continue;
         if (m.index > 3 && c.text.length > 70) continue; // a label word inside a long sentence (terms text: "...from the date of invoice")
-        const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.num || MONEY.test(normMoney(t))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
+        const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.date || LDATE.test(t)) && (!lab.id || (t.length <= 40 && !SENT.test(t))) && (!lab.num || MONEY.test(normMoney(t))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
         const near = (x) => overlap(x, c) || (lab.pct && x.x0 < c.x1 + H * 25);
         const rest = clean(c.text.slice(m.index + m[0].length));
         if (ok(rest)) { val = rest; break outer; }
@@ -1309,6 +1316,8 @@
       const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
       if (joinedNow.length && !dups.length) prog.textContent = 'Finished! ' + joinedNow.length + ' item(s) were also bought in an earlier bill: ' +
         joinedNow.slice(0, 3).map((g) => g[0].x.item).join(', ') + (joinedNow.length > 3 ? ' and ' + (joinedNow.length - 3) + ' more' : '') + '. Search an item to see every bill.';
+      const unsure = saved.filter((b) => justAdded.includes(b.id) && Object.keys(billWarn(b)).length).length;
+      if (unsure && !dups.length) prog.textContent += ' ' + unsure + ' bill(s) have yellow cells to check.';
       saved.forEach((b) => delete b.fresh);
       // converted photos leave the upload list (duplicates stay, so their error can be seen)
       for (const it of items.filter((x) => x.done && !x.dup)) { recent.push(it); it.el.remove(); items.splice(items.indexOf(it), 1); URL.revokeObjectURL(it.url); }
@@ -1421,6 +1430,31 @@
     { h: 'Courier Name', bill: { get: (b) => b.fields['Courier Name'] || b.fields['Courier Address'] || '', set: (b, v) => { b.fields['Courier Name'] = v; delete b.fields['Courier Address']; } }, wide: true },
   ];
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
+  // self-checks on a bill: { 'Invoice No' | 'Invoice Date' | 'Seller' | 'Taxable Amount' | 'Total Amount': tip }.
+  // A cell that fails gets a yellow mark and a "please check" tip, so a wrong read is seen before it is trusted.
+  const SENTENCE = /\b(the|is|are|was|will|shall|any|our|your|we|you|liability|payment|terms|conditions|subject|jurisdiction|goods|received|interest|claims?)\b/i;
+  function billWarn(b) {
+    const f = b.fields || {}, w = {}, num = (v) => (v == null || v === '' ? null : toNum(v));
+    const inv = String(f['Invoice No'] || f['Order No'] || '').trim();
+    if (!inv) w['Invoice No'] = 'Invoice No was not found. Please check and type it.';
+    else if (inv.length > 30 || inv.split(/\s+/).length > 3 || !/\d/.test(inv) || SENTENCE.test(inv)) w['Invoice No'] = 'This does not look like an invoice number. Please check.';
+    const dt = String(f['Invoice Date'] || f['Order Date'] || '').trim(), d = billDate(b), yr = new Date().getFullYear();
+    if (!dt) w['Invoice Date'] = 'Invoice Date was not found. Please check and type it.';
+    else if (!d || +d.slice(0, 4) < 2000 || +d.slice(0, 4) > yr + 1) w['Invoice Date'] = 'This does not look like a date. Please check.';
+    const sl = String(f['Seller'] || '').trim();
+    if (!sl) w['Seller'] = 'Seller was not found. Please check and type it.';
+    else if (/nanotronics/i.test(sl)) w['Seller'] = 'This is our own company, not the seller. Please check.';
+    else if (sl.length > 60 || sl.split(/\s+/).length > 8 || SENTENCE.test(sl) || !/[A-Za-z]{3}/.test(sl)) w['Seller'] = 'This does not look like a company name. Please check.';
+    const its = b.items || [], add = (k) => { const v = its.map((x) => num(x[k])).filter((x) => x != null); return v.length === its.length && v.length ? v.reduce((a, x) => a + x, 0) : null; };
+    const near = (a, z) => Math.abs(a - z) <= Math.max(1.5, z * 0.005); // round off
+    const tx = num(f['Taxable Amount']), stx = add('taxable');
+    if (tx != null && stx != null && !near(stx, tx)) w['Taxable Amount'] = 'The item lines add up to ' + money(stx) + ' but the bill says ' + money(tx) + '. An item line may be missing or wrong.';
+    const tot = num(f['Total Amount']), stot = add('total');
+    if (tot != null && stot != null && !near(stot, tot)) w['Total Amount'] = 'The item lines add up to ' + money(stot) + ' but the bill total is ' + money(tot) + '. A charge (freight, shipping) or an item line may be missing. Please check.';
+    if (!its.length) w['Total Amount'] = w['Total Amount'] || 'No item lines were read from this bill. Please check.';
+    return w;
+  }
+  const markWarn = (td, tip) => { if (!tip) return; td.classList.add('warn'); td.title = tip; };
   const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
   // keep: which lines to show (search); cmp: order of the lines and bills (sort by rate). The Invoice Total is always the whole bill's.
   function billRows(bills, keep, cmp) {
@@ -1490,7 +1524,7 @@
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
-    const sel = itemView.select, nCols = VIEW_COLS.length + (sel ? 1 : 0), boxed = new Set();
+    const sel = itemView.select, nCols = VIEW_COLS.length + (sel ? 1 : 0), boxed = new Set(), warns = new Map();
     if (sel) { const th = document.createElement('th'); th.className = 'pick'; h2.appendChild(th); } // tick each bill on its own row (no tick-all box)
     VIEW_COLS.forEach((c) => {
       const th = document.createElement('th'); th.textContent = c.h; if (NUMH.has(c.h)) th.className = 'num';
@@ -1538,8 +1572,16 @@
           else if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) { edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); td.classList.add('rtot'); }
         }
         td.textContent = v;
+        if (r.b) { // self-check marks
+          const wb = warns.get(r.b) || warns.set(r.b, billWarn(r.b)).get(r.b);
+          if (r.kind === 'row' && r.first && c.bill) markWarn(td, wb[c.h]);
+          else if (r.kind === 'total' && c.fk) markWarn(td, wb[c.fk]);
+          else if (r.kind === 'total' && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) markWarn(td, wb['Total Amount']);
+        }
       });
     });
+    const nWarn = [...warns.values()].filter((x) => Object.keys(x).length).length;
+    if (nWarn) { const p = document.createElement('p'); p.className = 'warnnote'; p.textContent = '\u26A0 ' + nWarn + ' bill(s) have yellow cells: the app is not sure about them. Point at a yellow cell to see why, click it to fix, then Save.'; w2.appendChild(p); }
     w2.appendChild(t2);
   }
 
