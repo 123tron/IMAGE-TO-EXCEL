@@ -17,6 +17,11 @@
   #drop.over { background:#e8f3ed; border-color:var(--accent); }
   #drop strong { color:var(--accent); }
   .files:empty { margin:0; }
+  button.small.danger { color:#b91c1c; border-color:#fca5a5; } button.small.danger:hover { background:#fef2f2; }
+  .otpbox { margin-top:12px; padding:14px 16px; border:1px solid #fecaca; background:#fef2f2; border-radius:10px; font-size:14px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .otpbox input { padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:16px; width:130px; letter-spacing:3px; }
+  td.pick, th.pick { text-align:center; min-width:34px; } td.pick input { width:17px; height:17px; cursor:pointer; }
+  tr.picked td { background:#fef2f2; }
   #fileInput { display:none; }
   .files { display:flex; flex-wrap:wrap; gap:12px; margin-top:16px; }
   .file { width:170px; border:1px solid var(--line); border-radius:8px; padding:8px; font-size:12px; position:relative; background:#fafcfb; }
@@ -155,10 +160,13 @@
     </div>
     <p class="hint" id="savedInfo"></p>
     <div class="bar" style="font-size:13px">
-      <button id="clearBtn" class="small">Clear all saved bills and items (start fresh)</button>
+      <button id="selectBtn" class="small">&#9745; Select</button>
+      <button id="delSelBtn" class="small danger" hidden>&#128465; Delete selected (0)</button>
+      <button id="delAllBtn" class="small danger">&#128465; Delete all</button>
       <button id="importBtn" class="small">Add an old Joined Excel file</button>
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
+    <div id="delAllBox" class="otpbox" hidden></div>
     
   </div>
 
@@ -1052,11 +1060,51 @@
     if (same) return 'this image was already converted';
     return '';
   }
-  $('clearBtn').onclick = () => {
+  // Select: a tick box in front of every bill; Delete selected removes only the ticked bills
+  const picked = new Set();
+  function selectMode(on) {
+    itemView.select = on; picked.clear();
+    $('selectBtn').innerHTML = on ? 'Cancel select' : '&#9745; Select';
+    $('delSelBtn').hidden = !on; updPicked(); renderResults();
+  }
+  function updPicked() { $('delSelBtn').innerHTML = '&#128465; Delete selected (' + picked.size + ')'; $('delSelBtn').disabled = !picked.size; }
+  function dropRecent(keep) { for (let i = recent.length - 1; i >= 0; i--) if (!keep(recent[i])) recent.splice(i, 1); }
+  $('selectBtn').onclick = () => selectMode(!itemView.select);
+  $('delSelBtn').onclick = () => {
+    if (!picked.size) return;
+    if (!confirm('Delete ' + picked.size + ' selected bill(s) and their items?')) return;
+    const n = picked.size;
+    saved = saved.filter((b) => !picked.has(b.id));
+    dropRecent((it) => !picked.has(it.billId));
+    persist(true); selectMode(false); refreshSavedInfo();
+    $('progress').textContent = n + ' bill(s) deleted.';
+  };
+  // Delete all: Yes/No, then an OTP to the account email; only the right OTP deletes everything
+  $('delAllBtn').onclick = async () => {
+    const box = $('delAllBox');
     if (!saved.length) return;
-    if (!confirm('Remove all ' + saved.length + ' saved bills and their items? The Items table and totals start again from zero. (Excel files you already downloaded are not touched.)')) return;
-    saved = []; persist(true); renderResults();
-    $('progress').textContent = 'All saved bills and items cleared. Upload bills and click Convert to start again.';
+    if (!confirm('Delete ALL ' + saved.length + ' saved bills and their items?\n\nAn OTP will be sent to your email to confirm.')) return;
+    box.hidden = false; box.textContent = 'Sending OTP to your email...';
+    try {
+      const d = await api('clear/otp', {});
+      box.innerHTML = '<span>OTP sent to <b>' + esc(d.email) + '</b>. Enter it to delete all bills:</span><input id="delOtp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000">' +
+        '<button id="delOtpOk" class="small danger">Delete all</button><button id="delOtpNo" class="small">Cancel</button><span id="delOtpMsg" class="hint bad"></span>';
+      $('delOtp').focus();
+      $('delOtpNo').onclick = () => { box.hidden = true; box.innerHTML = ''; };
+      const go = async () => {
+        $('delOtpOk').disabled = true;
+        try {
+          const r = await api('clear', { otp: $('delOtp').value });
+          saved = []; rev = r.rev; base = new Set(); dropRecent(() => false); saveLocal(); localStorage.setItem(SYNCED_KEY, '1');
+          box.hidden = true; box.innerHTML = '';
+          if (itemView.select) selectMode(false);
+          setSync('Server: 0 saved bill(s)'); refreshSavedInfo(); renderResults();
+          $('progress').textContent = 'All ' + r.deleted + ' saved bills deleted. Upload bills and click Convert to start again.';
+        } catch (err) { $('delOtpMsg').textContent = err.message; $('delOtpOk').disabled = false; }
+      };
+      $('delOtpOk').onclick = go;
+      $('delOtp').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    } catch (err) { box.innerHTML = '<span class="hint bad">' + esc(err.message) + '</span>'; }
   };
   $('importBtn').onclick = () => $('importInput').click();
   $('importInput').onchange = async (e) => {
@@ -1157,7 +1205,7 @@
           st.textContent = 'ERROR: duplicate bill, not added. ' + dup + '.';
           continue;
         }
-        saveBill(it); converted++; justAdded.push(saved[saved.length - 1].id);
+        saveBill(it); converted++; it.billId = saved[saved.length - 1].id; justAdded.push(it.billId);
         st.textContent = 'Done (' + it.rows.length + ' rows' + (deg ? ', rotated ' + deg + '°' : '') + ')';
       }
       prog.classList.toggle('err', dups.length > 0);
@@ -1254,7 +1302,7 @@
   // bills that pass the Seller / Inv Date / Courier Date filters (nothing chosen = every bill)
   const inDates = (list) => list.filter((b) => sellerHit(b) && inRange(billDate(b), itemView.from, itemView.to) && inRange(billDate(b, true), itemView.cfrom, itemView.cto));
   const filtered = () => !!(itemView.seller || itemView.from || itemView.to || itemView.cfrom || itemView.cto);
-  const itemView = { desc: '', part: '', sort: '', only: null, seller: '', from: '', to: '', cfrom: '', cto: '' }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
+  const itemView = { desc: '', part: '', sort: '', only: null, seller: '', from: '', to: '', cfrom: '', cto: '', select: false }; // only: ids of the bills just converted (null = all) // sort: '' | 'asc' | 'desc' (by Rate = price per unit)
   const billNo = {
     get: (b) => billRef(b),
     set: (b, v) => { if (!String(b.fields['Invoice No'] || '').trim() && String(b.fields['Order No'] || '').trim()) b.fields['Order No'] = v; else b.fields['Invoice No'] = v; },
@@ -1345,6 +1393,15 @@
     w2.innerHTML = '';
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
+    const sel = itemView.select, nCols = VIEW_COLS.length + (sel ? 1 : 0), boxed = new Set();
+    if (sel) { const th = document.createElement('th'); th.className = 'pick'; th.title = 'Tick all bills shown';
+      const all = document.createElement('input'); all.type = 'checkbox';
+      const shown = [...new Set(rows.filter((r) => r.b).map((r) => r.b.id))];
+      all.checked = shown.length > 0 && shown.every((id) => picked.has(id));
+      all.onchange = () => { shown.forEach((id) => (all.checked ? picked.add(id) : picked.delete(id))); updPicked();
+        t2.querySelectorAll('tr[data-bill]').forEach((x) => x.classList.toggle('picked', picked.has(x.dataset.bill)));
+        t2.querySelectorAll('td.pick input').forEach((c) => { c.checked = all.checked; }); };
+      th.appendChild(all); h2.appendChild(th); }
     VIEW_COLS.forEach((c) => {
       const th = document.createElement('th'); th.textContent = c.h;
       if (c.k === 'rate') {
@@ -1356,7 +1413,7 @@
       }
       h2.appendChild(th);
     });
-    if (!rows.length) { const td = t2.insertRow().insertCell(); td.colSpan = VIEW_COLS.length; td.textContent = search ? 'No matching items.' : 'No item lines yet.'; }
+    if (!rows.length) { const td = t2.insertRow().insertCell(); td.colSpan = nCols; td.textContent = search ? 'No matching items.' : 'No item lines yet.'; }
     const edit = (td, v, save) => {
       td.contentEditable = 'true'; td.classList.add('edit');
       td.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); td.blur(); } };
@@ -1365,8 +1422,18 @@
     };
     rows.forEach((r) => {
       const tr = t2.insertRow();
-      if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = VIEW_COLS.length; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
+      if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = nCols; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
       if (r.kind === 'total') tr.className = 'total';
+      if (sel) {
+        const td = tr.insertCell(); td.className = 'pick';
+        if (r.b && !boxed.has(r.b.id)) { // one tick box per bill, on its first line
+          boxed.add(r.b.id); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = picked.has(r.b.id); cb.title = 'Select this bill';
+          cb.onchange = () => { cb.checked ? picked.add(r.b.id) : picked.delete(r.b.id); updPicked();
+            t2.querySelectorAll('tr[data-bill="' + r.b.id + '"]').forEach((x) => x.classList.toggle('picked', cb.checked)); };
+          td.appendChild(cb);
+        }
+        if (r.b) { tr.dataset.bill = r.b.id; if (picked.has(r.b.id)) tr.classList.add('picked'); }
+      }
       VIEW_COLS.forEach((c) => {
         const td = tr.insertCell();
         if (c.wide) td.className = 'wrapcell';

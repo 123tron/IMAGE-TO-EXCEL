@@ -48,6 +48,7 @@ SESSION_DAYS = 30
 OTP_MINUTES = 10
 PBKDF2_ROUNDS = 240000
 FAILS = {}    # username -> [count, first_fail_time]  (5 wrong passwords = 10 minutes locked)
+CLEAR_OTP = {}  # username -> OTP for "Delete all"
 FORGOT = {}   # username -> [times of reset mails]    (3 per hour)
 
 
@@ -448,6 +449,36 @@ class Handler(BaseHTTPRequestHandler):
             u['hash'] = hash_pw(d['new'])
             write_json('users.json', db)
             return self.send_json(200, {'ok': True})
+        if r == '/clear/otp':  # "Delete all": OTP to the logged-in account's email
+            sent = [t for t in FORGOT.get('clear:' + me['username'], []) if time.time() - t < 3600]
+            if len(sent) >= 5:
+                return self.send_json(429, {'error': 'Too many OTPs asked. Try again after an hour.'})
+            otp = '%06d' % secrets.randbelow(1000000)
+            CLEAR_OTP[me['username']] = {'hash': sha(otp), 'exp': time.time() + OTP_MINUTES * 60, 'tries': 0}
+            try:
+                send_mail(me['email'], 'Image to Excel: OTP to delete all bills: %s' % otp,
+                          'Hello %s,\n\nSomeone asked to DELETE ALL saved bills. The OTP is:\n\n    %s\n\n'
+                          'It works for %d minutes. If it was not you, do not share it and change your password.\n' % (me['username'], otp, OTP_MINUTES))
+            except Exception as e:  # noqa: BLE001
+                print('clear OTP mail failed: %s' % e, flush=True)
+                return self.send_json(500, {'error': 'Could not send the OTP mail.'})
+            FORGOT['clear:' + me['username']] = sent + [time.time()]
+            return self.send_json(200, {'ok': True, 'email': re.sub(r'^(.{2}).*(@.*)$', r'\1***\2', me['email'])})
+        if r == '/clear':
+            o = CLEAR_OTP.get(me['username'])
+            if not o or o['exp'] < time.time() or o['tries'] >= 5:
+                return self.send_json(400, {'error': 'OTP expired or too many wrong tries. Click Delete all again for a new OTP.'})
+            if not hmac.compare_digest(sha(str(d.get('otp', '')).strip()), o['hash']):
+                o['tries'] += 1
+                time.sleep(1)
+                return self.send_json(400, {'error': 'Wrong OTP. %d tries left.' % (5 - o['tries'])})
+            CLEAR_OTP.pop(me['username'], None)
+            cur = read_state()  # (post() already runs inside LOCK)
+            if os.path.exists(DATA_FILE):  # keep a copy of what was deleted
+                shutil.copy2(DATA_FILE, os.path.join(state_dir(), 'deleted-all-' + time.strftime('%Y-%m-%d-%H%M%S') + '.json'))
+            new = {'rev': cur['rev'] + 1, 'bills': []}
+            write_state(new)
+            return self.send_json(200, {'ok': True, 'rev': new['rev'], 'deleted': len(cur['bills'])})
         if not me.get('admin'):
             return self.send_json(403, {'error': 'admin only'})
         if r == '/admin/users':
