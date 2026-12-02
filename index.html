@@ -1234,7 +1234,7 @@
     if (!saved.length && !recent.length) return;
     // one box: every bill's item lines, then that bill's Invoice Total (the Excel download is unchanged)
     const c2 = document.createElement('div'); c2.className = 'card result';
-    c2.innerHTML = '<h3>Items <span>each bill\'s item lines, then its Invoice Total. Click any value to fix it.</span></h3>';
+   c2.innerHTML = '<h3>Items</h3>';
     box.appendChild(c2);
     if (!saved.some((b) => (b.items || []).length)) c2.innerHTML += '<p class="hint">No item lines found yet. Item lines are read from tables that have headings like Description / Qty / Rate / Amount.</p>';
     // search boxes (only change what you see on the page, not the Excel)
