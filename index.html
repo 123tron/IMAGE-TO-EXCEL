@@ -182,7 +182,7 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const items = window.__items = []; // {file, url, name, rotation:'auto'|0|90|180|270, rows, el}
-  const recent = []; // bills converted on this page (their photos leave the upload list; Download Individual uses them)
+  const recent = window.__recent = []; // bills converted on this page (their photos leave the upload list; Download Individual uses them)
   let worker = null;
   const OPT = Object.assign({ psm: '11', size: 4600, th: '2' }, window.__ocrOpts || {});
 
@@ -447,7 +447,7 @@
   const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
   const LABELS = [
     { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true },
-    { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*date|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true },
+    { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*d[ao0][tl1i][e3c]|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true }, // "Invoice Dale": OCR misreads of "Date" too
     { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true },
@@ -567,6 +567,12 @@
       const nm = dom && L.flat().map((c) => clean(c.text)).find((t) => !/www|@|\.(com|in)\b/i.test(t) && t.length <= 50 && t.toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(dom[1].toLowerCase().replace(/-/g, '')));
       if (nm && !BUYER.test(nm)) f['Seller'] = nm;
     }
+    if (!f['Seller']) { // "for POONAM CABLES INDIA" above "Authorised Signatory": the seller signs the bill
+      for (const cs of L) for (const c of cs) {
+        const m = clean(c.text).match(/^for\s+(?:m\/s\.?\s*)?([A-Za-z][A-Za-z&.,()\- ]{3,60})$/i);
+        if (m && !BUYER.test(m[1]) && /[A-Z]{3}/.test(m[1]) && !/\b(the|your|this|any|goods|period|payment|delivery|month|year|recipient|transporter|supplier|assessee|office|use|original|duplicate|triplicate)\b|[()]/i.test(m[1])) f['Seller'] = m[1].replace(/[ .,]+$/, '');
+      }
+    }
     if (!f['Seller']) { // the big company name/logo text at the top
       const caps = [];
       for (const cs of L.slice(0, 8)) for (const c of cs) {
@@ -588,6 +594,20 @@
     if (!f['Invoice Date']) { // "0913/26-27 dt. 30-Nov-26"
       const m = all.match(/\b(?:dt|dated)\.?\s*:?\s*(\d{1,2}[-\/.](?:\d{1,2}|[A-Za-z]{3})[-\/.]\d{2,4})\b/i);
       if (m) f['Invoice Date'] = m[1];
+    }
+    if (!f['Invoice Date']) { // a plain "Date" label (often top right): the date in the same cell, to its right, or just below it
+      const DT = /(\d{1,2}(?:st|nd|rd|th)?[-\/. ]+(?:\d{1,2}|[A-Za-z]{3,9})[-\/., ]+\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})/;
+      const DLAB = /^\W{0,2}(date|dt|d[ao0][tl1i][e3c])\b\.?\s*:?\s*/i;
+      const isDate = (t) => { const m = clean(t).match(DT); return m && /[a-z]{3}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}|\d{4}-\d{2}-\d{2}/i.test(m[1]) ? m[1].replace(/[ ,]+$/, '') : ''; };
+      const top = Math.max(6, Math.ceil(L.length * 0.5));
+      outer: for (let i = 0; i < Math.min(L.length, top); i++) for (const c of L[i]) {
+        const t = clean(c.text);
+        if (!DLAB.test(t) || /\b(order|p\.?o|due|delivery|dispatch|despatch|ship|courier|ack|e-?way|challan|lr|supply|document|code|of\s*birth)\b/i.test(t)) continue;
+        let d = isDate(t.replace(DLAB, ''));
+        if (!d) { const r = L[i].filter((x) => x.x0 >= c.x1 - 2).sort((a, b) => a.x0 - b.x0); for (const x of r.slice(0, 2)) { d = isDate(x.text); if (d) break; } }
+        if (!d && L[i + 1]) { const b = L[i + 1].find((x) => x.x0 < c.x1 + 20 && x.x1 > c.x0 - 20); if (b) d = isDate(b.text); }
+        if (d) { f['Invoice Date'] = d; break outer; }
+      }
     }
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
@@ -1293,6 +1313,7 @@
     if ((k = t.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/))) [y, m, d] = [+k[1], +k[2], +k[3]];        // 2026-11-27
     else if ((k = t.match(/^(\d{1,2})[-\/. ]([A-Za-z]{3})[A-Za-z]*[-\/., ]+(\d{2,4})/))) [d, m, y] = [+k[1], MON[k[2].toLowerCase()], +k[3]]; // 16-Nov-2026, 21-Oct-26
     else if ((k = t.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/))) [d, m, y] = [+k[1], +k[2], +k[3]];  // 01-10-2026, 27/11/2026
+    else if ((k = t.match(/^([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/))) [d, m, y] = [+k[2], MON[k[1].toLowerCase()], +k[3]]; // Nov 7, 2026
     else return '';
     if (y < 100) y += 2000;
     if (!m || m > 12 || !d || d > 31) return '';
