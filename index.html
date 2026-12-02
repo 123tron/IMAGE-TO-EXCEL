@@ -966,7 +966,7 @@
     catch (e) { try { localStorage.setItem(KEY, JSON.stringify(saved.map((b) => ({ name: b.name, fields: b.fields, items: [] })))); } catch (e2) {} }
   }
   function refreshSavedInfo() {
-    $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> ';
+    
     $('downloads').style.display = saved.length || recent.length ? 'block' : 'none';
   }
   function persist(now) {
