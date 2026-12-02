@@ -150,7 +150,7 @@
   <div class="card">
     <div class="bar">
       <button class="big primary" id="convertBtn" disabled>Convert</button>
-      
+      <div id="progress"></div><!-- needed: shows convert progress and messages (empty until there is something to say) -->
     </div>
   </div>
 
@@ -280,7 +280,7 @@
   }
   function refresh() {
     $('convertBtn').disabled = items.length === 0;
-    if (!busy) $('progress').textContent = items.length ? items.length + ' image(s)/page(s) ready. Click Convert.' : 'Add images or PDF files to start.';
+    if (!busy) $('progress').textContent = items.length ? items.length + ' image(s)/page(s) ready. Click Convert.' : '';
   }
 
   // ---------- OCR engine (fully offline, assets embedded in this file) ----------
