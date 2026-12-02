@@ -1057,20 +1057,6 @@
   function findDuplicate(it) {
     const k = invKey(it.fields);
     if (k.length >= 3) { const b = saved.find((x) => sameBill(x.fields, it.fields)); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' from ' + (it.fields['Seller'] || 'the same seller') + ' is already saved (from ' + b.name + ')'; }
-    // same item lines as a saved bill (descriptions, ignoring spaces/case) = the same bill read again,
-    // even when the Invoice No or Seller was read a little differently
-    const dk = (x) => String(x.item || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const mine = (it.items || []).map(dk).filter((t) => t.length >= 3);
-    if (mine.length) {
-      const b = saved.find((x) => {
-        const theirs = new Set((x.items || []).map(dk).filter((t) => t.length >= 3));
-        if (!theirs.size) return false;
-        const hit = mine.filter((t) => theirs.has(t)).length;
-        const sameInv = k.length >= 3 && invKey(x.fields) === k;
-        return sameInv ? hit >= Math.ceil(mine.length / 2) : (mine.length >= 2 && hit === mine.length && theirs.size === mine.length);
-      });
-      if (b) return 'the same item lines' + (k.length >= 3 && invKey(b.fields) === k ? ' and Invoice No ' + it.fields['Invoice No'] : '') + ' are already saved (from ' + b.name + ', Invoice No ' + (b.fields['Invoice No'] || '-') + ')';
-    }
     const same = saved.find((x) => x.name === it.name && x.size === it.file.size);
     if (same) return 'this image was already converted';
     return '';
