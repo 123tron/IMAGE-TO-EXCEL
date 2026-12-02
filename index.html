@@ -173,6 +173,7 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const items = window.__items = []; // {file, url, name, rotation:'auto'|0|90|180|270, rows, el}
+  const recent = []; // bills converted on this page (their photos leave the upload list; Download Individual uses them)
   let worker = null;
   const OPT = Object.assign({ psm: '11', size: 4600, th: '2' }, window.__ocrOpts || {});
 
@@ -957,7 +958,7 @@
   }
   function refreshSavedInfo() {
     $('savedInfo').innerHTML = '<b>Saved bills: ' + saved.length + '</b> ';
-    $('downloads').style.display = saved.length || items.some((x) => x.rows) ? 'block' : 'none';
+    $('downloads').style.display = saved.length || recent.length ? 'block' : 'none';
   }
   function persist(now) {
     saveLocal();
@@ -1166,6 +1167,8 @@
       const joinedNow = itemRows(saved).groups.filter((g) => g.length > 1 && g.some(({ b }) => b.fresh));
       if (joinedNow.length && !dups.length) prog.textContent = 'Finished! Same item found in an earlier bill: ' + joinedNow.map((g) => g[0].x.item + ' (now in ' + g.length + ' bills, search it to see every bill)').join(', ') + '.';
       saved.forEach((b) => delete b.fresh);
+      // converted photos leave the upload list (duplicates stay, so their error can be seen)
+      for (const it of items.filter((x) => x.done && !x.dup)) { recent.push(it); it.el.remove(); items.splice(items.indexOf(it), 1); URL.revokeObjectURL(it.url); }
       itemView.only = justAdded.length ? new Set(justAdded) : null;
       if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis invoice number is already saved.'), 50);
       persist(true);
@@ -1180,8 +1183,7 @@
 
   function renderResults() {
     const box = $('results'); box.innerHTML = '';
-    const done = items.filter((it) => it.rows && !it.dup);
-    if (!saved.length && !done.length) return;
+    if (!saved.length && !recent.length) return;
     // one box: every bill's item lines, then that bill's Invoice Total (the Excel download is unchanged)
     const c2 = document.createElement('div'); c2.className = 'card result';
     c2.innerHTML = '<h3>Items <span>each bill\'s item lines, then its Invoice Total. Click any value to fix it.</span></h3>';
@@ -1469,7 +1471,7 @@
   // "Nanotronics_purchase_01-12-26": today's date as dd-mm-yy (a file name can't have "/")
   const dlName = () => { const d = new Date(), p2 = (n) => String(n).padStart(2, '0'); return 'Nanotronics_purchase_' + p2(d.getDate()) + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getFullYear() % 100); };
   $('indivBtn').onclick = async () => {
-    for (const it of items.filter((x) => x.rows && !x.dup)) {
+    for (const it of recent) {
       const wb = XLSX.utils.book_new();
       addSheets(wb, [it]);
       XLSX.writeFile(wb, dlName() + '_Ind.xlsx'); // same name for every bill: the browser adds (1), (2) itself
