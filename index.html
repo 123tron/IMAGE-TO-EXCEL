@@ -1190,6 +1190,14 @@
 
   // ---------- convert ----------
   let busy = false;
+  // leftovers of the Sl No column stuck to the description
+  function cleanDescs(it) {
+    // leftovers of the Sl No column: "4(100uf" (row 4) -> "100uf", "g|4148" -> "4148"
+    it.items.forEach((x, i) => {
+      const n = String(x.sno || i + 1);
+      x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^[A-Za-z]?[|!]\s*(?=\w)/, '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
+    });
+  }
   $('convertBtn').onclick = async () => {
     if (busy || !items.length) return;
     busy = true; $('convertBtn').disabled = true;
@@ -1216,6 +1224,7 @@
           it.words = wordsOf(data); text = data.text;
         }
         it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
+        if (it.items && it.items.length) cleanDescs(it);
         it.text = text != null ? text : (it.rows.cells || []).map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
         it.deg = deg;
         it.done = true;
