@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Purchasing Bills</title>
+<title>Purchase Bills</title>
 <style>
-  /* ===== Purchasing Bills: one stylesheet, one rule per element ===== */
+  /* ===== Purchase Bills: one stylesheet, one rule per element ===== */
   :root {
     /* colours: change here to re-theme the whole page */
     --accent:#1f3a5f; --accent2:#2b4c77; --accent-soft:#eef2f7; --accent-ring:rgba(31,58,95,.18);
@@ -34,14 +34,11 @@
   .navright { display:flex; align-items:center; gap:12px; }
   #syncInfo { font-size:12px; font-weight:500; color:var(--ok); background:var(--ok-bg); border:1px solid var(--ok-line); padding:4px 10px; border-radius:999px; white-space:nowrap; }
   #syncInfo.bad { color:var(--bad); background:var(--bad-bg); border-color:var(--bad-line); }
-  #viewBtn { height:38px; padding:0 16px; border:none; border-radius:9px; background:var(--accent); color:#fff; font-size:14px; font-weight:600; cursor:pointer; white-space:nowrap; box-shadow:0 1px 2px rgba(0,0,0,.08); transition:background .15s; }
-  #viewBtn:hover { background:var(--accent2); }
-  #viewBtn:disabled { opacity:.6; cursor:wait; }
   #userBar { display:flex; align-items:center; gap:10px; padding-left:14px; border-left:1px solid var(--line); font-size:13px; color:var(--muted); }
   #userBar b { color:var(--ink); font-weight:600; }
   #userBar button { height:34px; padding:0 12px; border:1px solid var(--field); border-radius:8px; background:#fff; color:var(--head-ink); font-size:13px; font-weight:500; cursor:pointer; }
   #userBar button:hover { background:var(--head-bg); border-color:var(--field-hover); }
-  body.locked .navright #viewBtn, body.locked .navright #syncInfo { display:none; }
+  body.locked .navright #syncInfo { display:none; }
 
   /* ---- page and cards ---- */
   main { flex:1; width:100%; max-width:min(1500px, 96vw); margin:24px auto; padding:0 20px 48px; }
@@ -149,11 +146,10 @@
 <header class="topbar">
   <div class="brand">
     <div class="logo">NS</div>
-    <div><h1>Purchasing Bills</h1><small>Nanotronics Scientific Solutions &middot; Purchase bills</small></div>
+    <div><h1>Purchase Bills</h1><small>Nanotronics Scientific Solutions &middot; Purchase bills</small></div>
   </div>
   <div class="navright">
     <div id="syncInfo">Connecting to server...</div>
-    <button id="viewBtn" title="Show every saved bill from the server, on any computer">View saved bills</button>
     <div id="userBar" hidden></div>
   </div>
 </header>
@@ -196,7 +192,7 @@
 
   <div id="results"></div>
 </main>
-<footer>&copy; Nanotronics Scientific Solutions &middot; Nanotronics Purchasing</footer>
+<footer>&copy; Nanotronics Scientific Solutions &middot; Nanotronics Purchase</footer>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -1001,7 +997,6 @@
     try { fetch(API, { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rev, bills: slim(saved) }) }); } catch (e) {}
   });
   async function connect(showAll) {
-    const btn = $('viewBtn'); btn.disabled = true;
     try {
       if (pushing || pushTimer) { await pushNow(); } // finish our own save first
       const d = await fetchServer();
@@ -1021,7 +1016,6 @@
       setSync('Server not reachable. Showing bills saved in this browser only.', true);
       return false;
     } finally {
-      btn.disabled = false;
       if (showAll || saved.length) { refreshSavedInfo(); renderResults(); }
     }
   }
@@ -1497,14 +1491,7 @@
     const t2 = document.createElement('table');
     const h2 = t2.insertRow();
     const sel = itemView.select, nCols = VIEW_COLS.length + (sel ? 1 : 0), boxed = new Set();
-    if (sel) { const th = document.createElement('th'); th.className = 'pick'; th.title = 'Tick all bills shown';
-      const all = document.createElement('input'); all.type = 'checkbox';
-      const shown = [...new Set(rows.filter((r) => r.b).map((r) => r.b.id))];
-      all.checked = shown.length > 0 && shown.every((id) => picked.has(id));
-      all.onchange = () => { shown.forEach((id) => (all.checked ? picked.add(id) : picked.delete(id))); updPicked();
-        t2.querySelectorAll('tr[data-bill]').forEach((x) => x.classList.toggle('picked', picked.has(x.dataset.bill)));
-        t2.querySelectorAll('td.pick input').forEach((c) => { c.checked = all.checked; }); };
-      th.appendChild(all); h2.appendChild(th); }
+    if (sel) { const th = document.createElement('th'); th.className = 'pick'; h2.appendChild(th); } // tick each bill on its own row (no tick-all box)
     VIEW_COLS.forEach((c) => {
       const th = document.createElement('th'); th.textContent = c.h; if (NUMH.has(c.h)) th.className = 'num';
       if (c.k === 'rate') {
@@ -1657,14 +1644,6 @@
     XLSX.writeFile(wb, dlName() + '_Joined.xlsx');
   };
 
-  $('viewBtn').onclick = async () => {
-    itemView.only = null;
-    setSync('Loading from server...');
-    await connect(true);
-    if (!saved.length) { $('progress').textContent = 'No saved bills yet. Upload bills and click Convert.'; return; }
-    $('progress').textContent = 'Showing all ' + saved.length + ' saved bill(s).';
-    $('results').scrollIntoView({ behavior: 'smooth' });
-  };
   // ---------- login ----------
   const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   async function api(path, body) {
@@ -1681,7 +1660,7 @@
   }
   function lockOut() { me = null; forgetLocal(); $('app').hidden = true; $('userBar').hidden = true; showAuth('login', 'Please log in again.'); }
   function form(title, fields, button, extra) {
-    return '<div class="authlogo"><div class="logo">NS</div><span>Nanotronics Scientific Solutions<br><b style="color:#0f172a">Nanotronics Purchasing</b></span></div><h2>' + title + '</h2><form id="authForm" autocomplete="on">' + fields.map((f) => '<label>' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || 'text') + '"' + (f[3] ? ' autocomplete="' + f[3] + '"' : '') + ' required></label>').join('') +
+    return '<div class="authlogo"><div class="logo">NS</div><span>Nanotronics Scientific Solutions<br><b style="color:#0f172a">Nanotronics Purchase</b></span></div><h2>' + title + '</h2><form id="authForm" autocomplete="on">' + fields.map((f) => '<label>' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || 'text') + '"' + (f[3] ? ' autocomplete="' + f[3] + '"' : '') + ' required></label>').join('') +
       '<div class="row"><button class="big primary" type="submit">' + button + '</button>' + (extra || '') + '</div></form><div id="authMsg" class="msg"></div>';
   }
   function showAuth(mode, note) {
