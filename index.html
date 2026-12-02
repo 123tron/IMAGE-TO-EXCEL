@@ -473,7 +473,7 @@
   // ---------- pick invoice fields out of the text ----------
   const MONEY = /^[₹$€£]?\s*-?\d[\d,]*(\.\d+)?$/;
   const LABELS = [
-    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true },
+    { name: 'Invoice No', re: [/\b(inv[a-z]{0,5}|bill)\s*(no|ne|n0|nc|nr|number|num|#)(?![a-z])\.?\s*:?/i, /^\W{0,2}[a-z]inv[a-z]{0,5}\s*(no|number)(?![a-z])\.?\s*:?/i, /^\W{0,2}(process|proforma(\s*invoice)?|pi)\s*(no|number|#)\b\.?\s*:?/i], dir: 'below', digit: true },
     { name: 'Invoice Date', re: [/\b((inv[a-z]{0,5}|bill)\s*d[ao0][tl1i][e3c]|date\s*of\s*invoice|dated)\b\s*:?/i, /^\W{0,2}d?ated\s*:?$/i], dir: 'right', digit: true }, // "Invoice Dale": OCR misreads of "Date" too
     { name: 'Customer No', re: /\bcustomer\s*(no|number|id|code)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
@@ -525,6 +525,7 @@
       if (val) break;
       outer: for (let i = 0; i < L.length; i++) for (const c of L[i]) {
         const m = c.text.match(re); if (!m) continue;
+        if (m.index > 3 && c.text.length > 70) continue; // a label word inside a long sentence (terms text: "...from the date of invoice")
         const ok = (t) => t && !isLabel(t) && (!lab.digit || /\d/.test(t)) && (!lab.num || MONEY.test(normMoney(t))) && (!lab.pct || /^\d+(\.\d+)?\s*%$/.test(t));
         const near = (x) => overlap(x, c) || (lab.pct && x.x0 < c.x1 + H * 25);
         const rest = clean(c.text.slice(m.index + m[0].length));
@@ -578,7 +579,8 @@
       if (n && sum > 0 && (tax0 == null || (!fitsRate(tax0) && fitsRate(sum)) || (tax0 < sum && Math.abs(sum - 2 * tax0) < 0.05))) f['Tax Amount'] = String(+sum.toFixed(2));
     }
     for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '[ \\t]*[:%@]?[ \\t]*(\\d+(?:\\.\\d+)?)[ \\t]*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
-    const seller = all.match(/\bfor\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/i);
+    // "For, Circuit Systems (India) Limited" signs the bill; skip "For consigned PCB orders, the maximum liability is limited" in the terms
+    const seller = [...all.matchAll(/\bfor\s*,?\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/ig)].find((m) => m[1].length <= 70 && !/\b(the|orders?|liability|maximum|any|all|our|your|is|are|will|shall)\b/i.test(m[1]));
     f['Seller'] = seller ? seller[1].replace(/\s+(\(?I\)?\s*)?\bivate\s+(limited|ltd)\b/i, ' Private $2').replace(/\s{2,}/g, ' ').replace(/\.$/, '').trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
     const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
@@ -801,6 +803,7 @@
       if (m && [4, 6, 8].includes((m[1] + m[2]).length)) r.hsn = (m[1] + m[2]) + r.hsn.slice(m[0].length);
       const rest = r.hsn.replace(/^\s*\d{4,8}/, '').trim(); // "85461000 100.00 mtrs": the quantity went into the HSN column
       if (rest && !r.qty && /^\d[\d,]*(\.\d+)?\s*[a-z]*\.?$/i.test(rest)) { r.qty = rest; r.hsn = r.hsn.slice(0, r.hsn.length - rest.length).trim(); }
+      if (/^\s*\d{4,8}\s+\d{5,}\s*$/.test(r.hsn)) r.hsn = r.hsn.trim().split(/\s+/)[0]; // "85340000 612078": the Order Nr column next to the HSN
     }
     const v = (r.rate || '').replace(/[,\s₹]/g, '').match(/^(\d{8,})(\.\d{1,3})$/);
     if (!v || (r.hsn && /\d{4}/.test(r.hsn))) return;
@@ -1120,6 +1123,11 @@
   function findDuplicate(it) {
     const k = invKey(it.fields);
     if (k.length >= 3) { const b = saved.find((x) => sameBill(x.fields, it.fields)); if (b) return 'Invoice No ' + it.fields['Invoice No'] + ' from ' + (it.fields['Seller'] || 'the same seller') + ' is already saved (from ' + b.name + ')'; }
+    if (k.length < 3 && sellerKey(it.fields)) { // no Invoice No read: same seller + same total + same items = the same bill
+      const tot = (f) => toNum(String((f && f['Total Amount']) || '')) || 0, descs = (xs) => (xs || []).map((x) => String(x.item || '').toLowerCase().replace(/[^a-z0-9]/g, '')).join('|');
+      const b = tot(it.fields) && saved.find((x) => sellerKey(x.fields) === sellerKey(it.fields) && Math.abs(tot(x.fields) - tot(it.fields)) < 0.01 && descs(x.items) === descs(it.items));
+      if (b) return 'the same bill (same seller, amount and items) is already saved (from ' + b.name + ')';
+    }
     const same = saved.find((x) => x.name === it.name && x.size === it.file.size);
     if (same) return 'this image was already converted';
     return '';
@@ -1311,7 +1319,7 @@
       // converted photos leave the upload list (duplicates stay, so their error can be seen)
       for (const it of items.filter((x) => x.done && !x.dup)) { recent.push(it); it.el.remove(); items.splice(items.indexOf(it), 1); URL.revokeObjectURL(it.url); }
       itemView.only = justAdded.length ? new Set(justAdded) : null;
-      if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis invoice number is already saved.'), 50);
+      if (dups.length) setTimeout(() => alert('Duplicate bill! Not added:\n\n' + dups.join('\n') + '\n\nThis bill is already saved.'), 50);
       persist(true);
       renderResults();
     } catch (e) {
