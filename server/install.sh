@@ -8,7 +8,7 @@
 #   3. Serves the page at /Nanopurchase/ and forwards /Nanopurchase/api/ to the API (backs up the config, tests it, rolls back on error).
 set -euo pipefail
 
-BRANCH="${BRANCH:-view-saved-bills}"
+BRANCH="${BRANCH:-main}"
 # use the exact latest commit, so GitHub's few-minute cache never gives an old file
 SHA=$(curl -fsS -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/123tron/IMAGE-TO-EXCEL/commits/${BRANCH}" || echo "$BRANCH")
 RAW="https://raw.githubusercontent.com/123tron/IMAGE-TO-EXCEL/${SHA}"

@@ -2,7 +2,7 @@
 # Runs every 2 minutes on the VPS (systemd timer image-to-excel-update.timer).
 # If the GitHub branch has a new commit, downloads index.html and app.py from that exact commit and puts them live.
 set -euo pipefail
-BRANCH="${BRANCH:-view-saved-bills}"
+BRANCH="${BRANCH:-main}"
 REPO="123tron/IMAGE-TO-EXCEL"
 SITE_ROOT="${SITE_ROOT:-/var/www/deauto.in}"
 STATE=/var/lib/image-to-excel-update/last-sha
