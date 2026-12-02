@@ -173,7 +173,7 @@
 
   <div id="results"></div>
 </main>
-<footer>&copy; Nanotronics Scientific Solutions &middot; Image to Excel</footer>
+<footer>&copy; Nanotronics Scientific Solutions &middot; Nanotronics Purchasing</footer>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -1578,7 +1578,7 @@
   }
   function lockOut() { me = null; forgetLocal(); $('app').hidden = true; $('userBar').hidden = true; showAuth('login', 'Please log in again.'); }
   function form(title, fields, button, extra) {
-    return '<div class="authlogo"><div class="logo">NS</div><span>Nanotronics Scientific Solutions<br><b style="color:#0f172a">Image to Excel</b></span></div><h2>' + title + '</h2><form id="authForm" autocomplete="on">' + fields.map((f) => '<label>' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || 'text') + '"' + (f[3] ? ' autocomplete="' + f[3] + '"' : '') + ' required></label>').join('') +
+    return '<div class="authlogo"><div class="logo">NS</div><span>Nanotronics Scientific Solutions<br><b style="color:#0f172a">Nanotronics Purchasing</b></span></div><h2>' + title + '</h2><form id="authForm" autocomplete="on">' + fields.map((f) => '<label>' + f[1] + '<input name="' + f[0] + '" type="' + (f[2] || 'text') + '"' + (f[3] ? ' autocomplete="' + f[3] + '"' : '') + ' required></label>').join('') +
       '<div class="row"><button class="big primary" type="submit">' + button + '</button>' + (extra || '') + '</div></form><div id="authMsg" class="msg"></div>';
   }
   function showAuth(mode, note) {

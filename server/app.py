@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Image to Excel: small API for saved bills and logins (Python standard library only).
+"""Nanotronics Purchasing: small API for saved bills and logins (Python standard library only).
 
 Bills (need a login):
   GET  .../api/bills  -> {"rev": N, "bills": [...]}
@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 from email.message import EmailMessage
+from email.utils import formataddr
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 MAX_BODY = 50 * 1024 * 1024  # 50 MB
@@ -156,7 +157,7 @@ def setup_code():
         os.makedirs(state_dir(), exist_ok=True)
         with open(path('SETUP-CODE.txt'), 'w', encoding='utf-8') as f:
             f.write(code + '\n')
-        print('Image to Excel: no login account yet. Setup code: %s (also in %s)' % (code, path('SETUP-CODE.txt')), flush=True)
+        print('Nanotronics Purchasing: no login account yet. Setup code: %s (also in %s)' % (code, path('SETUP-CODE.txt')), flush=True)
         return code
 
 
@@ -190,7 +191,7 @@ def send_mail(to, subject, text):
     if not (m.get('host') and m.get('user') and m.get('password')):
         raise RuntimeError('mail is not set up')
     msg = EmailMessage()
-    msg['From'] = m.get('from') or m['user']
+    msg['From'] = m.get('from') or formataddr(('Nanotronics Purchasing', m['user']))
     msg['To'] = to
     msg['Subject'] = subject
     msg.set_content(text)
@@ -406,8 +407,8 @@ class Handler(BaseHTTPRequestHandler):
             db['otps'][u['username'].lower()] = {'hash': sha(otp), 'exp': now + OTP_MINUTES * 60, 'tries': 0}
             write_json('users.json', db)
             try:
-                send_mail(u['email'], 'Image to Excel OTP: %s' % otp,
-                          'Hello %s,\n\nYour OTP to change the Image to Excel password is:\n\n    %s\n\n'
+                send_mail(u['email'], 'Nanotronics Purchasing OTP: %s' % otp,
+                          'Hello %s,\n\nYour OTP to change the Nanotronics Purchasing password is:\n\n    %s\n\n'
                           'It works for %d minutes. If you did not ask for it, ignore this mail; your password stays the same.\n' % (u['username'], otp, OTP_MINUTES))
             except Exception as e:  # noqa: BLE001
                 print('OTP mail failed: %s' % e, flush=True)
@@ -456,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
             otp = '%06d' % secrets.randbelow(1000000)
             CLEAR_OTP[me['username']] = {'hash': sha(otp), 'exp': time.time() + OTP_MINUTES * 60, 'tries': 0}
             try:
-                send_mail(me['email'], 'Image to Excel: OTP to delete all bills: %s' % otp,
+                send_mail(me['email'], 'Nanotronics Purchasing: OTP to delete all bills: %s' % otp,
                           'Hello %s,\n\nSomeone asked to DELETE ALL saved bills. The OTP is:\n\n    %s\n\n'
                           'It works for %d minutes. If it was not you, do not share it and change your password.\n' % (me['username'], otp, OTP_MINUTES))
             except Exception as e:  # noqa: BLE001
@@ -510,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {'ok': True})
         if r == '/admin/mail/test':
             try:
-                send_mail(me['email'], 'Image to Excel: test mail', 'Mail settings work. Forgot password mails will be sent from this account.\n')
+                send_mail(me['email'], 'Nanotronics Purchasing: test mail', 'Mail settings work. Forgot password mails will be sent from this account.\n')
             except Exception as e:  # noqa: BLE001
                 return self.send_json(400, {'error': 'Mail failed: %s' % e})
             return self.send_json(200, {'ok': True, 'message': 'Test mail sent to ' + me['email']})
@@ -548,7 +549,7 @@ def set_mail():
         pass
     to = next((u['email'] for u in users()['users'] if u.get('admin')), user)
     try:
-        send_mail(to, 'Image to Excel: mail works', 'This test mail shows that password-change mails can be sent.\n')
+        send_mail(to, 'Nanotronics Purchasing: mail works', 'This test mail shows that password-change mails can be sent.\n')
         print('Saved. A test mail was sent to %s - check the inbox (and Spam).' % to)
     except Exception as e:  # noqa: BLE001
         print('Saved, but the test mail failed: %s' % e)
