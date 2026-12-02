@@ -1706,7 +1706,7 @@
   }
   function showUserBar() {
     const ub = $('userBar'); ub.hidden = false; document.body.classList.remove('locked');
-    ub.innerHTML = '<b>' + esc(me.user) + '</b><button id="outBtn">Log out</button>';
+    ub.innerHTML = '<button id="outBtn" title="Logged in as ' + esc(me.user) + '">Log out</button>';
     $('outBtn').onclick = async () => { if (pushing || pushTimer) await pushNow(); try { await api('logout', {}); } catch (e) {} forgetLocal(); location.replace(location.pathname); };
   }
   async function boot() {
