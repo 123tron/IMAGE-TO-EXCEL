@@ -94,9 +94,11 @@
   .mgrid input:focus, .mgrid select:focus, .mitems input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-ring); }
   .mitems td { padding:5px 6px; }
   table.mitems { min-width:0; width:auto; }
-  .mitems input { width:110px; }
-  .mitems input.num { width:84px; }
-  .mitems input.wide { width:280px; }
+  .mitems input { width:120px; }
+  .mitems input.num { width:96px; }
+  .mitems input.sno { width:54px; }
+  .mitems input.wide { width:260px; }
+  .mitems input[type=date] { width:150px; }
   .mitems input.num { text-align:right; }
   .mitems td.calc { min-width:90px; text-align:right; font-variant-numeric:tabular-nums; color:var(--ink); }
   .mitems .xbtn { width:30px; height:30px; border:1px solid var(--bad-line); border-radius:7px; background:#fff; color:var(--bad); cursor:pointer; }
@@ -198,16 +200,12 @@
   <div class="card" id="manual" hidden>
     <h3>Manual entry</h3>
     <div class="mgrid">
-      <label>Seller * <input id="mSeller" placeholder="e.g. Rajguru Electronics"></label>
-      <label>Seller GSTIN <input id="mGstin" placeholder="e.g. 27AAICR8525J1ZW"></label>
-      <label>Invoice No * <input id="mInv" placeholder="e.g. INV/1234"></label>
-      <label>Invoice Date * <input id="mDate" type="date"></label>
+      <label>GST % <select id="mGst"><option>18</option><option>12</option><option>28</option><option>5</option><option>3</option><option>0</option></select></label>
       <label>GST type <select id="mGstType"><option value="IGST">IGST (other state)</option><option value="CGST">CGST + SGST (Tamil Nadu)</option></select></label>
-      <label>Courier Date <input id="mCDate" type="date"></label>
-      <label>Courier Name <input id="mCName" placeholder="e.g. Trackon"></label>
+      <label>Seller GSTIN <input id="mGstin" placeholder="e.g. 27AAICR8525J1ZW"></label>
     </div>
     <div class="tablewrap"><table class="mitems" id="mItems"></table></div>
-    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button><span class="hint" id="mSum" style="margin:0"></span></div>
+    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button><span class="hint" style="margin:0">Taxable = Quantity &times; Rate, Tax = Taxable &times; GST %. You can also type them.</span></div>
     <div class="savebar">
       <button class="big primary" id="mSave">&#128190; Save bill</button>
       <button class="big secondary" id="mCancel">Cancel</button>
@@ -1306,79 +1304,102 @@
       return;
     }
   }
-  // ---------- manual entry: type a bill by hand; saved like a converted bill (same duplicate check, table, Excel, server) ----------
+  // ---------- manual entry: type a bill by hand, in the same columns as the Items table; saved like a converted bill (same duplicate check, table, Excel, server) ----------
   const r2 = (v) => Math.round(v * 100) / 100;
-  const MCOLS = [['part', 'Manufacturer Part No'], ['item', 'Item Description *', 'wide'], ['hsn', 'HSN'], ['qty', 'Quantity', 'num'], ['rate', 'Rate / per unit', 'num'], ['gst', 'GST %', 'num']];
-  function mLine(x) {
-    const q = toNum(x.qty), r = toNum(x.rate), g = toNum(x.gst);
-    const taxable = q != null && r != null ? r2(q * r) : null, tax = taxable != null ? r2(taxable * (g || 0) / 100) : null;
-    return { taxable, tax, total: taxable != null ? r2(taxable + tax) : null };
-  }
+  const mIn = (type) => { const e = document.createElement('input'); if (type) e.type = type; return e; };
+  const MB = { inv: mIn(), date: mIn('date'), seller: mIn(), cdate: mIn('date'), cname: mIn() }; // bill details: typed on the bill's first line, like the Items table shows them
+  MB.inv.placeholder = 'Invoice No *'; MB.seller.placeholder = 'Seller *'; MB.cname.placeholder = 'e.g. Trackon'; MB.seller.className = 'wide';
+  const MCOLS = [
+    { h: 'Serial No', k: 'sno', cls: 'sno' }, { h: 'Manufacturer Part No', k: 'part' }, { h: 'Item Description *', k: 'item', cls: 'wide' },
+    { h: 'Rate / per unit', k: 'rate', cls: 'num' }, { h: 'Quantity', k: 'qty', cls: 'num' },
+    { h: 'Taxable Amount', k: 'taxable', cls: 'num', calc: true }, { h: 'Tax Amount', k: 'tax', cls: 'num', calc: true }, { h: 'Total', k: 'total', cls: 'num', calc: true },
+    { h: 'HSN', k: 'hsn' }, { h: 'Invoice No *', b: 'inv' }, { h: 'Invoice Date *', b: 'date' }, { h: 'Seller *', b: 'seller' }, { h: 'Courier Date', b: 'cdate' }, { h: 'Courier Name', b: 'cname' },
+  ];
   let mRows = [];
+  // Taxable = Qty x Rate, Tax = Taxable x GST %, Total = Taxable + Tax (a value typed by hand is kept)
+  function mFill(x) {
+    const g = toNum($('mGst').value) || 0, q = toNum(x.qty), r = toNum(x.rate);
+    if (!x.own_taxable) x.taxable = q != null && r != null ? String(r2(q * r)) : '';
+    const tx = toNum(x.taxable);
+    if (!x.own_tax) x.tax = tx != null ? String(r2(tx * g / 100)) : '';
+    if (!x.own_total) x.total = tx != null ? String(r2(tx + (toNum(x.tax) || 0))) : '';
+  }
   function mDraw() {
     const t = $('mItems'); t.innerHTML = '';
     const h = t.insertRow();
-    ['#'].concat(MCOLS.map((c) => c[1]), ['Taxable Amount', 'Tax Amount', 'Total', '']).forEach((x, i) => { const th = document.createElement('th'); th.textContent = x; if (i > 3 && i < 10) th.className = 'num'; h.appendChild(th); });
+    MCOLS.concat({ h: '' }).forEach((c) => { const th = document.createElement('th'); th.textContent = c.h; if (c.cls === 'num') th.className = 'num'; h.appendChild(th); });
     mRows.forEach((x, i) => {
-      const tr = t.insertRow(); tr.insertCell().textContent = i + 1;
-      MCOLS.forEach(([k, , cls]) => {
-        const inp = document.createElement('input'); inp.value = x[k] == null ? '' : x[k]; if (cls) inp.className = cls;
-        if (cls === 'num') inp.inputMode = 'decimal';
-        inp.oninput = () => { x[k] = inp.value; mCalc(); };
-        tr.insertCell().appendChild(inp);
+      const tr = t.insertRow();
+      MCOLS.forEach((c) => {
+        const td = tr.insertCell();
+        if (c.b) { if (i === 0) td.appendChild(MB[c.b]); return; } // bill details only on the first line
+        const inp = mIn(); inp.value = x[c.k] == null ? '' : x[c.k]; if (c.cls) inp.className = c.cls;
+        if (c.cls === 'num') inp.inputMode = 'decimal';
+        if (c.k === 'sno' && !x.sno) inp.value = x.sno = String(i + 1);
+        inp.dataset.k = c.k;
+        inp.oninput = () => { x[c.k] = inp.value; if (c.calc) x['own_' + c.k] = inp.value.trim() !== ''; mCalc(); };
+        td.appendChild(inp);
       });
-      ['taxable', 'tax', 'total'].forEach(() => { const td = tr.insertCell(); td.className = 'calc'; });
       const del = document.createElement('button'); del.className = 'xbtn'; del.textContent = '✕'; del.title = 'Remove this line';
-      del.onclick = () => { mRows.splice(i, 1); if (!mRows.length) mRows.push({ gst: '18' }); mDraw(); };
+      del.onclick = () => { mRows.splice(i, 1); if (!mRows.length) mRows.push({}); mDraw(); };
       tr.insertCell().appendChild(del);
     });
+    const tot = t.insertRow(); tot.className = 'total';
+    MCOLS.concat({}).forEach((c, ci) => { const td = tot.insertCell(); td.dataset.k = c.k || ''; if (c.cls === 'num') td.className = 'num'; if (c.k === 'item') td.textContent = 'Invoice Total'; if (ci === MCOLS.length - 2) td.textContent = 'Invoice Total'; });
     mCalc();
   }
   function mCalc() {
-    const rows = $('mItems').rows; let tx = 0, tax = 0, tot = 0;
+    const t = $('mItems'); let q = 0, tx = 0, tax = 0, tot = 0;
     mRows.forEach((x, i) => {
-      const v = mLine(x), cs = rows[i + 1].cells, n = cs.length;
-      cs[n - 4].textContent = money(v.taxable); cs[n - 3].textContent = money(v.tax); cs[n - 2].textContent = money(v.total);
-      tx += v.taxable || 0; tax += v.tax || 0; tot += v.total || 0;
+      mFill(x);
+      t.rows[i + 1].querySelectorAll('input[data-k]').forEach((inp) => { const k = inp.dataset.k; if (['taxable', 'tax', 'total'].includes(k) && document.activeElement !== inp) inp.value = x[k]; });
+      q += toNum(x.qty) || 0; tx += toNum(x.taxable) || 0; tax += toNum(x.tax) || 0; tot += toNum(x.total) || 0;
     });
-    $('mSum').textContent = 'Taxable ' + money(r2(tx)) + '  ·  Tax ' + money(r2(tax)) + '  ·  Total ' + money(r2(tot));
+    const cs = t.rows[t.rows.length - 1].cells, put = (k, v) => { const c = [...cs].find((d) => d.dataset.k === k); if (c) c.textContent = v; };
+    put('qty', fmt(r2(q))); put('taxable', money(r2(tx))); put('tax', money(r2(tax))); put('total', money(r2(tot)));
+    cs[MCOLS.length - 1].textContent = money(r2(tot));
   }
   function mOpen(on) {
     $('manual').hidden = !on;
     if (!on) return;
-    ['mSeller', 'mGstin', 'mInv', 'mDate', 'mCDate', 'mCName'].forEach((k) => { $(k).value = ''; });
+    Object.values(MB).forEach((e) => { e.value = ''; }); $('mGstin').value = '';
     $('mMsg').textContent = ''; $('mMsg').className = 'hint';
-    mRows = [{ gst: '18' }]; mDraw();
-    $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' }); $('mSeller').focus();
+    mRows = [{}]; mDraw();
+    $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('mItems').querySelector('input[data-k=part]').focus();
   }
   const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : ''); // 2026-12-03 -> 03-12-2026 (same as the bills)
   $('manualBtn').onclick = () => mOpen($('manual').hidden);
   $('mCancel').onclick = () => mOpen(false);
-  $('mAddRow').onclick = () => { const last = mRows[mRows.length - 1]; mRows.push({ gst: last ? last.gst : '18' }); mDraw(); const ins = $('mItems').rows[mRows.length].querySelectorAll('input'); ins[0].focus(); };
+  $('mGst').onchange = () => mCalc();
+  $('mAddRow').onclick = () => { mRows.push({}); mDraw(); $('mItems').rows[mRows.length].querySelector('input[data-k=part]').focus(); };
   $('mSave').onclick = () => {
     const msg = (t, bad) => { $('mMsg').textContent = t; $('mMsg').className = 'hint ' + (bad ? 'bad' : 'ok'); };
-    const seller = $('mSeller').value.trim(), inv = $('mInv').value.trim(), date = $('mDate').value;
-    if (!seller || !inv || !date) return msg('Please fill Seller, Invoice No and Invoice Date.', true);
+    const seller = MB.seller.value.trim(), inv = MB.inv.value.trim(), date = MB.date.value;
+    if (!seller || !inv || !date) return msg('Please fill Seller, Invoice No and Invoice Date (on the first line).', true);
     const lines = mRows.filter((x) => String(x.item || '').trim());
     if (!lines.length) return msg('Please type at least one item line (Item Description).', true);
-    if (lines.some((x) => toNum(x.qty) == null || toNum(x.rate) == null)) return msg('Every item line needs Quantity and Rate.', true);
-    const items = lines.map((x, i) => ({ sno: String(i + 1), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(), qty: toNum(x.qty), rate: toNum(x.rate), ...mLine(x) }));
+    if (lines.some((x) => toNum(x.taxable) == null)) return msg('Every item line needs Quantity and Rate (or a Taxable Amount).', true);
+    const num = (v) => toNum(v);
+    const items = lines.map((x, i) => ({ sno: String(x.sno || i + 1).trim(), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(),
+      qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total) }));
     const add = (k) => r2(items.reduce((a, x) => a + (x[k] || 0), 0));
-    const g = toNum(lines[0].gst) || 0, igst = $('mGstType').value === 'IGST';
+    const g = toNum($('mGst').value) || 0, igst = $('mGstType').value === 'IGST';
     const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date), 'GSTIN': $('mGstin').value.trim().toUpperCase(),
       'Taxable Amount': String(add('taxable')), 'Tax Amount': String(add('tax')), 'Total Amount': String(add('total')),
       'IGST %': igst && g ? g + '%' : '', 'CGST %': !igst && g ? g / 2 + '%' : '', 'SGST %': !igst && g ? g / 2 + '%' : '',
-      'Courier Date': dmy($('mCDate').value), 'Courier Name': $('mCName').value.trim() };
+      'Courier Date': dmy(MB.cdate.value), 'Courier Name': MB.cname.value.trim() };
     const it = { name: 'Manual entry: ' + inv, file: { size: -1 }, fields, items };
     const dup = findDuplicate(it);
     if (dup) return msg('Duplicate bill, not saved: ' + dup + '.', true);
     saved.push({ id: rid(), name: it.name, size: -1, fields, items });
     const id = saved[saved.length - 1].id;
     persist(true); refreshSavedInfo();
-    itemView.only = new Set([id]);
+    itemView.only = null; // show every bill: the new one is added at the end, under the others
     mOpen(false);
-    $('progress').classList.remove('err'); $('progress').textContent = 'Manual bill ' + inv + ' from ' + seller + ' saved.';
+    $('progress').classList.remove('err'); $('progress').textContent = 'Manual bill ' + inv + ' from ' + seller + ' saved (added at the end of the Items table).';
     renderResults();
+    const w = document.querySelector('#results .tablewrap'); if (w) w.scrollTop = w.scrollHeight;
     $('results').scrollIntoView({ behavior: 'smooth' });
   };
   $('convertBtn').onclick = async () => {
