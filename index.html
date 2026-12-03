@@ -553,6 +553,21 @@
   // a value must look like what its label asks for: a date for a date label, a short code (not a sentence) for a number label
   const LDATE = /\d{1,4}\s*[-\/.]\s*(\d{1,2}|[A-Za-z]{3,9})\s*[-\/.,]\s*\d{2,4}|\b[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{2,4}|\b\d{1,2}(st|nd|rd|th)?\s+[A-Za-z]{3,9},?\s+\d{2,4}/;
   const SENT = /\b(the|is|are|will|shall|any|our|your|we|you)\b/i;
+  // "Eight Thousand Nine" -> 8009 (OCR may split words: "Ei ght Thousa nd")
+  function wordsToNum(t) {
+    if (!t) return null;
+    const W = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+      twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+    const M = { hundred: 100, thousand: 1000, lakh: 100000, lakhs: 100000, crore: 10000000, crores: 10000000 };
+    const keys = Object.keys(W).concat(Object.keys(M), ['and']).sort((a, b) => b.length - a.length);
+    let rest = t.toLowerCase().replace(/[^a-z]/g, ''), total = 0, cur = 0, n = 0;
+    while (rest) {
+      const k = keys.find((x) => rest.startsWith(x)); if (!k) return null;
+      rest = rest.slice(k.length); if (k === 'and') continue; n++;
+      if (k in W) cur += W[k]; else if (k === 'hundred') cur = (cur || 1) * 100; else { total += (cur || 1) * M[k]; cur = 0; }
+    }
+    return n ? total + cur : null;
+  }
   function extractFields(rows) {
     const L = rows.cells || [], H = rows.medH || 10, f = {};
     const overlap = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > -H;
@@ -595,6 +610,13 @@
       }
     }
     const all = L.map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
+    if (!(f['Total Amount'] && MONEY.test(f['Total Amount']))) { // the "Total ... Rs 8,009.00" line was not read: the same printed total elsewhere on the bill
+      const nr = all.match(/\bnew\s*ref\b[^\n]*?(\d{1,3}(?:,\d{2,3})*\.\d{2})\s*dr\b/i); // Tally "Bill Details: New Ref 0913/26-27  8,009.00 Dr"
+      const w = wordsToNum((all.match(/\brupees\b([a-z\s-]*?)\bonly\b/i) || [])[1]); // "Indian Rupees Eight Thousand Nine Only"
+      const v = nr ? toNum(nr[1]) : null;
+      if (v != null && (w == null || Math.floor(v) === w)) f['Total Amount'] = String(v);
+      else if (w) f['Total Amount'] = String(w);
+    }
     { // "IGST @18% ... 736.20" / "CGST 340.92" "SGST 340.92": add up the GST lines under the items
       let sum = 0, n = 0, kind = '';
       for (const cs of L) {
@@ -1075,9 +1097,7 @@
     refreshSavedInfo();
   }
   function saveBill(it) {
-    // values stay as printed on the bill: no GST %, Tax or Total worked out. Only a +: a bill that prints no Taxable total gets its lines added up
-    { const f = it.fields, ls = (it.items || []).filter((x) => x.taxable != null);
-      if (!(f['Taxable Amount'] && MONEY.test(f['Taxable Amount'])) && ls.length) f['Taxable Amount'] = String(+ls.reduce((a, x) => a + x.taxable, 0).toFixed(2)); }
+    // values stay as printed on the bill: nothing worked out or added up (only the Grand Total and the same item total add bills together)
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
   }
   // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
@@ -1225,7 +1245,8 @@
     // leftovers of the Sl No column: "4(100uf" (row 4) -> "100uf", "g|4148" -> "4148"
     it.items.forEach((x, i) => {
       const n = String(x.sno || i + 1);
-      x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^\S?[|!]\s*(?=\w)/, '').replace(new RegExp('^' + n + '[1lI|!](?=[A-Z]{2})'), '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
+      x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^\S?[|!]\s*(?=\w)/, '').replace(new RegExp('^' + n + '[1lI|!](?=[A-Z]{2})'), '').replace(/^[-.,'`~]+\s*(?=\w)/, '')
+        .replace(new RegExp('^' + n + '[1lI|!47](?=\\d)'), '').replace(/^[A-Za-z]{1,2}\](?=\d)/, ''); // "974148" = 9|4148, "212K1" = 2|2K1, "BH]33UH" = 33UH
     });
   }
   // the amounts under the items ("Shipping 85.00 / Subtotal 1,756.45 / GST 18% 316.16 / Total 2,072.61") often lose or gain a digit
@@ -1626,7 +1647,7 @@
       show.forEach((r, k) => { r.first = k === 0; }); // Invoice No, Date, Seller, Courier only on the bill's first line
       rows.push(...show);
       const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
-      const tot = { taxable: fv('Taxable Amount') ?? sumOf(its, 'taxable'), tax: fv('Tax Amount') ?? sumOf(its, 'tax'), total: fv('Total Amount') ?? sumOf(its, 'total') ?? (fv('Taxable Amount') ?? sumOf(its, 'taxable')), qty: sumOf(its, 'qty') };
+      const tot = { taxable: fv('Taxable Amount'), tax: fv('Tax Amount'), total: fv('Total Amount'), qty: sumOf(its, 'qty') }; // the bill's own printed totals, nothing added up
       rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
     });
     return rows;
