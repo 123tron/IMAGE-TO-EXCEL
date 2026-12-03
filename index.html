@@ -1234,7 +1234,7 @@
         }
         itemView.only = null; persist(true); refreshSavedInfo(); renderResults();
         $('progress').classList.remove('err');
-        $('progress').textContent = 'Imported ' + n + ' bill(s) from ' + f.name + '.' + (dup ? ' Skipped ' + dup + ' bill(s) already saved.' : '');
+        $('progress').textContent = '';
         return;
       }
       const hasInv = !!wb.Sheets['Invoices'] || !wb.Sheets['Items']; // new Excel files have only the Items sheet
@@ -1288,7 +1288,7 @@
       }
       added.forEach((b) => { b.items = cleanItems(b.items); });
       persist(true); renderResults();
-      $('progress').textContent = 'Added ' + n + ' bill(s) from ' + f.name + '.' + (dup ? ' Skipped ' + dup + ' duplicate bill(s) already saved.' : '') + ' New bills you convert will be added after them.';
+      $('progress').textContent = '';
     } catch (err) { alert('Could not read that Excel file: ' + err.message); }
   };
 
