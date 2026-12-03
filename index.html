@@ -513,8 +513,8 @@
     { name: 'Order No', re: /\b(buyer'?s?\s*)?(order|p\.?\s?o\.?|purchase\s*order)\s*(no|number|ref)\b\.?\s*:?/i, dir: 'below', digit: true },
     { name: 'Order Date', re: /\b(order|p\.?\s?o\.?)\s*date\b\s*:?/i, dir: 'below', digit: true, date: true },
     { name: 'Sales Agent', re: /\bsales\s*(agent|person|executive)\s*:?/i, dir: 'below' },
-    { name: 'Taxable Amount', re: [/\btaxable\s*(amount|value)\s*:?/i, /\bsub\s*-?\s*total\s*:?/i], dir: 'below', num: true },
-    { name: 'Tax Amount', re: [/\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(\s*amount)?)\s*:?/i, /^\W{0,2}gst\s*:?$/i], dir: 'below', num: true },
+    { name: 'Taxable Amount', re: [/\btaxable\s*(amount|value)\s*:?/i, /\bsub\s*-?\s*total\s*:?/i, /^\W{0,2}total\s*taxable\s*:?$/i], dir: 'below', num: true },
+    { name: 'Tax Amount', re: [/\b(amount\s*of\s*tax|tax\s*amount|total\s*tax(?!able)(\s*amount)?)\s*:?/i, /^\W{0,2}gst\s*:?$/i], dir: 'below', num: true },
     { name: 'Gross Amount', re: /\bgross\s*amount\s*:?/i, dir: 'below', num: true },
     { name: 'TCS %', re: /\bTCS\s*%\s*:?/i, dir: 'below', pct: true },
     { name: 'Total Amount', re: [/\b(grand\s*total|total\s*invoices?\s*val\w*|invoice\s*(total|val\w*)|amount\s*incl\.?\s*TCS|amount\s*payable)\s*(\(\w+\))?\s*:?/i, /\b(total\s*amount|net\s*amount)\s*:?/i, /^total\s*:?$/i], dir: 'right', num: true },
@@ -606,8 +606,11 @@
       for (const cs of L) {
         const txt = cs.map((c) => c.text).join(' ');
         const k = txt.match(/\b(IGST|CGST|SGST|UTGST)\b/i);
-        if (!k || /taxable|total|rate\s+amount/i.test(txt)) continue;
-        const ms = cs.map((c) => normMoney(c.text)).filter((v) => /^\d[\d,]*\.\d{1,3}$/.test(v)); // "IGST: 18% 504.0"
+        if (!k || /\b[ICSU]T?GST\s+on\b/i.test(txt)) continue;
+        const gi = cs.findIndex((c) => /\b(IGST|CGST|SGST|UTGST)\b/i.test(c.text)), part = cs.slice(gi);
+        const side = gi > 0 && cs[gi].x0 - cs[gi - 1].x1 > (rows.medH || 10) * 8; // "Total Taxable: 1,100.00 ...  IGST @ 18%  198.00": a separate box on the left
+        if (/taxable|total|rate\s+amount/i.test((side ? part : cs).map((c) => c.text).join(' '))) continue;
+        const ms = (side ? part : cs).map((c) => normMoney(c.text)).filter((v) => /^\d[\d,]*\.\d{1,3}$/.test(v)); // "IGST: 18% 504.0"
         if (ms.length === 1) { const v = toNum(ms[0]); sum += v; n++; if (v > 0) kind = kind || (/IGST/i.test(k[1]) ? 'IGST' : 'CGST'); }
       }
       f._gstKind = kind;
@@ -617,11 +620,16 @@
     }
     for (const t of ['IGST', 'CGST', 'SGST']) { const m = all.match(new RegExp(t + '[ \\t]*[:%@]?[ \\t]*(\\d+(?:\\.\\d+)?)[ \\t]*%', 'i')); f[t + ' %'] = m ? m[1] + '%' : ''; }
     // "For, Circuit Systems (India) Limited" signs the bill; skip "For consigned PCB orders, the maximum liability is limited" in the terms
-    const seller = [...all.matchAll(/\bfor\s*,?\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt|gmbh|co)\b\.?)/ig)].find((m) => m[1].length <= 70 && !/\b(the|orders?|liability|maximum|any|all|our|your|is|are|will|shall)\b/i.test(m[1]));
+    const seller = [...all.matchAll(/\bfor\s*,?\s+([A-Z][^\n]*?\b(ltd|limited|llp|inc|pvt(?:\.?\s*ltd)?|gmbh|co)\b\.?)/ig)].find((m) => m[1].length <= 70 && !/\b(the|orders?|liability|maximum|any|all|our|your|is|are|will|shall)\b/i.test(m[1]));
     f['Seller'] = seller ? seller[1].replace(/\s+(\(?I\)?\s*)?\bivate\s+(limited|ltd)\b/i, ' Private $2').replace(/\s{2,}/g, ' ').replace(/\.$/, '').trim() : '';
     const BUYER = /nanotronics/i; // your own company is the buyer, never the seller
     const PLACE = /\b(road|rd\.?|street|st\.|nagar|layout|floor|bangalore|bengaluru|chennai|coimbatore|mumbai|delhi|india|pin|phone|tel|email)\b/i;
     if (seller && BUYER.test(seller[1])) f['Seller'] = '';
+    if (f['Seller']) { // "For DHL Express(india)Pvt. Ltd." -> the clearer "DHL EXPRESS (INDIA) PVT. LTD." printed at the top
+      const key = (t) => t.toLowerCase().replace(/[^a-z]/g, ''), want = key(f['Seller']);
+      const hit = L.slice(0, 8).flat().map((c) => clean(c.text)).find((t) => key(t) === want && t !== f['Seller']);
+      if (hit) f['Seller'] = hit.replace(/\.$/, '');
+    }
     if (!f['Seller']) {
       const sig = all.match(/(?:^|\s)for\s+([A-Z][A-Z0-9&.,'\- ]{3,}?)\s*(\([\d\s\-]+\))?\s*$/m);
       if (sig && !BUYER.test(sig[1])) f['Seller'] = sig[1].trim();
@@ -694,6 +702,14 @@
     if (f['Invoice No']) f['Invoice No'] = f['Invoice No'].replace(/[\s,.;:]+$/, ''); // "ST10112613915,"
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
+    { // "19-Nov-2028" read once at the top, "19-Nov-2026" printed twice lower down: the year was misread
+      const m = (f['Invoice Date'] || '').match(/^(\d{1,2}[-\/.][A-Za-z]{3,9}[-\/.])(\d{4})$/);
+      if (m) {
+        const cnt = {}; for (const x of all.matchAll(new RegExp('\\b' + m[1].replace(/[.\/-]/g, '\\$&') + '(\\d{4})\\b', 'gi'))) cnt[x[1]] = (cnt[x[1]] || 0) + 1;
+        const best = Object.keys(cnt).sort((p, q) => cnt[q] - cnt[p])[0];
+        if (best && best !== m[2] && cnt[best] >= 2 && cnt[best] > (cnt[m[2]] || 0)) f['Invoice Date'] = m[1] + best;
+      }
+    }
     const pg = all.match(/\bpage\s*\d+\s*of\s*\d+/i); f['Page'] = pg ? pg[0] : '';
     // Bill To block: lines under the "Bill to" label, same left edge
     f['Bill To Name'] = ''; f['Bill To Address'] = '';
@@ -822,7 +838,7 @@
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
         /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part))))
-      || (x.taxable != null && /\bcharges?\b/i.test(x.item)) // "Transport Charges 120.00" added under the items: keep it when the page loads again
+      || (x.taxable != null && /\bcharges?\b/i.test(x.item)) || (x.amt && x.taxable != null && /[A-Za-z]{3,}/.test(x.item)) // "Transport Charges 120.00" added under the items: keep it when the page loads again
       || (x.man && x.item.trim())); // typed in Manual entry: always kept
   }
   // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
@@ -897,12 +913,17 @@
       };
       const place = (c) => (cols.filter((x) => ov(c, x.c) > 0).length > 1 ? (c.words || [c]) : [c]); // split a cell only if it spans 2 headings
       const out = []; let blank = 0, pending = { desc: '', part: '' };
+      // the table starts mid-page (DHL: "Description | Amount" on the right, "Place of Supply / Total Taxable" in a box on the left): the left box is not part of the table
+      const maxX = Math.max(...L.flat().map((c) => c.x1)), tx0 = cols[0].c.x0 > maxX * 0.35 ? cols[0].c.x0 - (rows.medH || 10) * 3 : -Infinity;
+      const amtOnly = !types.has('qty') && !types.has('rate');
       for (let j = i + 1; j < L.length && blank < 4; j++) {
-        const line = L[j].map((c) => c.text).join(' ');
-        if (ITEM_STOP.test(line)) break;
-        if (L[j].every((c) => colType(c.text))) continue; // another heading line, like "Cust Part No."
+        const Lj = L[j].filter((c) => c.x1 > tx0);
+        if (!Lj.length) continue;
+        const line = Lj.map((c) => c.text).join(' ');
+        if (ITEM_STOP.test(line) && !/\b[ICS]GST\s+on\b/i.test(line)) break; // "IGST ON IMPORT GOODS (REIMBURSEMENT)" is a line of the bill
+        if (Lj.every((c) => colType(c.text))) continue; // another heading line, like "Cust Part No."
         const r = {};
-        for (const c of L[j]) for (const w of place(c)) {
+        for (const c of Lj) for (const w of place(c)) {
           let t = colOf(w);
           if (t === 'sno' && !/^\d{1,3}\.?$/.test(w.text)) t = cols.some((x) => x.t === 'desc') ? 'desc' : 'part';
           r[t] = r[t] ? r[t] + ' ' + w.text : w.text;
@@ -913,6 +934,7 @@
         if (r.rate && !/\./.test(r.rate)) r.rate = r.rate.replace(/^\s*(\d{1,6})\s(\d{3,6})\s*$/, '$1.$2'); // "14 94685" = 14.94685
         // a "18 %" in the rate column is the GST %, not the price: take the price from the next column, or work it out later
         if (r.rate && /%/.test(r.rate)) { const o = (r.other || '').match(/\d[\d,]*\.\d+/); r.rate = o ? o[0] : ''; }
+        if (!r.hsn && r.desc) { const m = r.desc.match(/^\s*(99\d{4})\s*-\s*(?=[A-Za-z])/); if (m) { r.hsn = m[1]; r.desc = r.desc.slice(m[0].length); } } // "996719-DUTY TAX PROCESSING": SAC code in front
         if (!r.hsn && r.other && cols.some((x) => /hsn|sac/i.test(x.c.text))) { const m = r.other.match(/^\s*(\d{8}|\d{6}|\d{4})(?=\s|$)/); if (m) { r.hsn = m[1]; r.other = r.other.slice(m[0].length).trim(); } }
         fixHsn(r);
         if (!r.qty && !r.rate && r.other && (r.taxable || r.amount)) {
@@ -929,7 +951,7 @@
             // taxable amount should be qty x rate; if it was misread, use the number on the line that fits
             const want = qty * rate;
             if (taxable == null || Math.abs(taxable - want) > Math.max(1, want * 0.01)) {
-              const hit = L[j].map((c) => toNum(c.text)).filter((n) => n != null).find((n) => Math.abs(n - want) <= Math.max(1, want * 0.01));
+              const hit = Lj.map((c) => toNum(c.text)).filter((n) => n != null).find((n) => Math.abs(n - want) <= Math.max(1, want * 0.01));
               const q2 = taxable != null && rate ? taxable / rate : null, r2 = taxable != null && qty ? taxable / qty : null;
               const whole = (v) => v != null && v >= 1 && Math.abs(v - Math.round(v)) < 0.001;
               const cents = (v) => v != null && Math.abs(v * 100 - Math.round(v * 100)) < 0.001;
@@ -949,8 +971,8 @@
           r.desc = (r.desc || '').replace(/^[\[\]{}|(*#]+\s*/, '').replace(/§(?=\d)/g, '5').replace(/^[\[({|]*\d{1,3}[\]\)}|\/'!.,:;§{]*\s*(?=[A-Za-z0-9])/, (m) => (/[\s\]\)}|\/'!.,:;§{]$/.test(m) ? '' : m)); // serial number stuck to the description
           r.desc = (r.desc || '').replace(/\s*@\s*[\d.]*\s*%?\s*$/, '').replace(/\s*\(?\s*serial\s*no.*$/i, '').replace(/\s*\[\s*SKU\s*#?\s*:?[^\]]*\]?\s*$/i, '');
           const kv = /\b(PART|DESC)\s*:/.test(r.desc || '');
-          out.push({ kv, item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
-            hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total });
+          out.push(Object.assign({ kv, item: clean((pending.desc + ' ' + (r.desc || '')).trim()), part: clean((pending.part + ' ' + (r.part || '')).trim()),
+            hsn: clean(r.hsn || ''), qty, rate, taxable, tax, total }, amtOnly && taxable != null && qty == null && rate == null ? { amt: 1 } : {})); // amt: the bill shows only an amount per line (no qty / rate)
           pending = { desc: '', part: '' }; blank = 0;
         } else if ((r.desc || r.part) && !r.qty && !r.taxable && !r.total && !r.amount) {
           const last = out[out.length - 1];
