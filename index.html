@@ -607,7 +607,7 @@
         const txt = cs.map((c) => c.text).join(' ');
         const k = txt.match(/\b(IGST|CGST|SGST|UTGST)\b/i);
         if (!k || /taxable|total|rate\s+amount/i.test(txt)) continue;
-        const ms = cs.map((c) => normMoney(c.text)).filter((v) => /^\d[\d,]*\.\d{2,3}$/.test(v));
+        const ms = cs.map((c) => normMoney(c.text)).filter((v) => /^\d[\d,]*\.\d{1,3}$/.test(v)); // "IGST: 18% 504.0"
         if (ms.length === 1) { const v = toNum(ms[0]); sum += v; n++; if (v > 0) kind = kind || (/IGST/i.test(k[1]) ? 'IGST' : 'CGST'); }
       }
       f._gstKind = kind;
@@ -819,7 +819,6 @@
         }
       }
       [x.tax, x.total] = fixTax(x.taxable, x.tax, x.total);
-      if (x.total == null && x.taxable != null && x.tax != null) x.total = +(x.taxable + x.tax).toFixed(2);
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
         /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part))))
@@ -1151,9 +1150,8 @@
   }
   function saveBill(it) {
     fillGstPct(it.fields, it.items, it.text);
-    fillItemTax(it.fields, it.items);
-    if (!/\b(IGST|CGST|SGST|UTGST|GSTIN)\b|\bGST\s*(no|%|@|rate|amount)|\btax\s*(amount|invoice|value)/i.test(it.text || '')) (it.items || []).forEach((x) => { if (x.total == null && x.tax == null && x.taxable != null) x.total = x.taxable; }); // no GST on the bill (DigiKey pre-invoice): Total = Amount
-    fillBillTotals(it.fields, it.items);
+    // values stay as printed on the bill: no calculated Tax / Total (only Taxable = Rate x Qty)
+    fillBillTotals(it.fields, it.items); // bill Taxable / Tax / Total: only when one was not read or was misread (e.g. Total read smaller than Taxable)
     saved.push({ id: rid(), name: it.name, size: it.file.size, fields: it.fields, items: it.items || [], fresh: true });
   }
   // same invoice = same Invoice No (ignoring spaces, dots, dashes and upper/lower case)
@@ -1330,7 +1328,7 @@
     const txs = [S].concat(chg ? chg.v.map((c) => r2(S + c)) : [], sub ? sub.v : []);
     for (const tx of txs) for (const g of rates) {
       const want = r2(tx * g / 100);
-      const tax = gst && gst.v.length ? gst.v.find((v) => Math.abs(v - want) <= Math.max(0.6, want * 0.002)) : (tot ? want : null);
+      const tax = gst && gst.v.length ? gst.v.find((v) => Math.abs(v - want) <= Math.max(0.6, want * 0.002)) : null; // only a Tax printed on the bill
       if (tax == null) continue;
       const total = tot && tot.v.find((v) => Math.abs(tx + tax - v) <= 1);
       if (tot && total == null) continue;
@@ -1338,7 +1336,7 @@
       const c = chg && chg.v.find((v) => Math.abs(r2(S + v) - tx) < 0.01);
       if (c && !xs.some((x) => /charge|shipping|freight/i.test(x.item) && Math.abs((x.taxable || 0) - c) < 0.01)) {
         const ct = r2(c * g / 100), name = (chg.lab.replace(/\s*\(.*$/, '').replace(/\s*charges?$/i, '') + ' Charges').replace(/^./, (z) => z.toUpperCase());
-        xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: ct, total: r2(c + ct) });
+        xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: null, total: null }); void ct; // the charge as printed
       }
       return;
     }
@@ -1357,7 +1355,7 @@
       if (!amt || Math.abs(amt - gap) > 1 || xs.some((x) => /charge/i.test(x.item) && Math.abs(n(x.taxable) - amt) < 1)) continue;
       const tax = Math.round(n(f['Tax Amount']) * amt / billTx * 100) / 100; // same GST % as the rest of the bill
       const name = m[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase());
-      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax, total: Math.round((amt + tax) * 100) / 100 });
+      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax: null, total: null }); void tax; // the charge as printed
       return;
     }
   }
@@ -1373,13 +1371,10 @@
     { h: 'HSN', k: 'hsn' }, { h: 'Invoice No', b: 'inv' }, { h: 'Invoice Date', b: 'date' }, { h: 'Seller', b: 'seller' }, { h: 'Courier Date', b: 'cdate' }, { h: 'Courier Name', b: 'cname' },
   ];
   let mRows = [];
-  // Taxable = Qty x Rate, Tax = Taxable x GST %, Total = Taxable + Tax (a value typed by hand is kept)
+  // the only formula: Taxable = Qty x Rate (a Taxable typed by hand is kept); Tax and Total are typed as on the bill
   function mFill(x) {
-    const g = 18, q = toNum(x.qty), r = toNum(x.rate);
+    const q = toNum(x.qty), r = toNum(x.rate);
     if (!x.own_taxable) x.taxable = q != null && r != null ? String(r2(q * r)) : '';
-    const tx = toNum(x.taxable);
-    if (!x.own_tax) x.tax = tx != null ? String(r2(tx * g / 100)) : '';
-    if (!x.own_total) x.total = tx != null ? String(r2(tx + (toNum(x.tax) || 0))) : '';
   }
   function mDraw() {
     const t = $('mItems'); t.innerHTML = '';
@@ -1410,7 +1405,7 @@
     const t = $('mItems'); let q = 0, tx = 0, tax = 0, tot = 0;
     mRows.forEach((x, i) => {
       mFill(x);
-      t.rows[i + 1].querySelectorAll('input[data-k]').forEach((inp) => { const k = inp.dataset.k; if (['taxable', 'tax', 'total'].includes(k) && document.activeElement !== inp) inp.value = x[k]; });
+      t.rows[i + 1].querySelectorAll('input[data-k]').forEach((inp) => { const k = inp.dataset.k; if (k === 'taxable' && document.activeElement !== inp) inp.value = x[k] == null ? '' : x[k]; });
       q += toNum(x.qty) || 0; tx += toNum(x.taxable) || 0; tax += toNum(x.tax) || 0; tot += toNum(x.total) || 0;
     });
     const cs = t.rows[t.rows.length - 1].cells, put = (k, v) => { const c = [...cs].find((d) => d.dataset.k === k); if (c) c.textContent = v; };
@@ -1658,18 +1653,10 @@
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
   // a changed Rate / Quantity: Taxable = Rate x Quantity, Tax at the line's own GST % (else the bill's, else 18%), Total = Taxable + Tax;
   // then the bill's Taxable / Tax / Total = the lines added up, so the Invoice Total row matches
-  function relineBill(b, x, k, g0) {
-    const r2 = (v) => Math.round(v * 100) / 100, pc = (f) => { const m = String((b.fields || {})[f] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
-    const gst = g0 != null && g0 > 0 && g0 <= 28.5 ? g0 : (pc('IGST %') || (pc('CGST %') + pc('SGST %')) || 18);
-    if ((k === 'qty' || k === 'rate') && x.qty != null && x.rate != null) x.taxable = r2(x.qty * x.rate);
-    if (k !== 'tax' && x.taxable != null) x.tax = r2(x.taxable * gst / 100);
-    if (x.taxable != null) x.total = r2(x.taxable + (x.tax || 0));
-    const its = b.items || [];
-    if (its.every((y) => y.taxable != null)) {
-      const add = (f) => r2(its.reduce((a, y) => a + (y[f] || 0), 0));
-      b.fields['Taxable Amount'] = String(add('taxable')); b.fields['Tax Amount'] = String(add('tax')); b.fields['Total Amount'] = String(r2(add('taxable') + add('tax')));
-    }
+  function relineBill(b, x, k) { // the only formula: Taxable = Rate x Quantity (Tax and Total stay as on the bill)
+    if ((k === 'qty' || k === 'rate') && x.qty != null && x.rate != null) x.taxable = Math.round(x.qty * x.rate * 100) / 100;
   }
+
   // self-checks on a bill: { 'Invoice No' | 'Invoice Date' | 'Seller' | 'Taxable Amount' | 'Total Amount': tip }.
   // A cell that fails gets a yellow mark and a "please check" tip, so a wrong read is seen before it is trusted.
   const SENTENCE = /\b(the|is|are|was|will|shall|any|our|your|we|you|liability|payment|terms|conditions|subject|jurisdiction|goods|received|interest|claims?)\b/i;
@@ -1805,7 +1792,7 @@
         if (NUMH.has(c.h)) td.classList.add('num');
         const v = cellText(r, c);
         if (r.kind === 'row') {
-          if (c.k) edit(td, v, (t) => { if (r.empty) { r.b.items = r.b.items || []; if (!r.b.items.includes(r.x)) r.b.items.push(r.x); } const g0 = r.x.taxable && r.x.tax != null ? r.x.tax / r.x.taxable * 100 : null; r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (['qty', 'rate', 'taxable', 'tax'].includes(c.k)) relineBill(r.b, r.x, c.k, g0); });
+          if (c.k) edit(td, v, (t) => { if (r.empty) { r.b.items = r.b.items || []; if (!r.b.items.includes(r.x)) r.b.items.push(r.x); } r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (c.k === 'qty' || c.k === 'rate') relineBill(r.b, r.x, c.k); });
           else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
