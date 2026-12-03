@@ -88,10 +88,8 @@
   /* ---- manual entry ---- */
   #manual[hidden] { display:none; }
   #manual h3 { margin:0 0 14px; font-size:16px; font-weight:700; color:var(--ink); }
-  .mgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:12px 14px; margin:0 0 16px; }
-  .mgrid label { display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600; color:var(--muted); }
-  .mgrid input, .mgrid select, .mitems input { height:36px; padding:0 10px; border:1px solid var(--field); border-radius:8px; background:#fff; color:var(--text); font-size:13px; font-weight:400; }
-  .mgrid input:focus, .mgrid select:focus, .mitems input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-ring); }
+  .mitems input { height:36px; padding:0 10px; border:1px solid var(--field); border-radius:8px; background:#fff; color:var(--text); font-size:13px; font-weight:400; }
+  .mitems input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-ring); }
   .mitems td { padding:5px 6px; }
   table.mitems { min-width:0; width:auto; }
   .mitems input { width:120px; }
@@ -199,13 +197,8 @@
 
   <div class="card" id="manual" hidden>
     <h3>Manual entry</h3>
-    <div class="mgrid">
-      <label>GST % <select id="mGst"><option>18</option><option>12</option><option>28</option><option>5</option><option>3</option><option>0</option></select></label>
-      <label>GST type <select id="mGstType"><option value="IGST">IGST (other state)</option><option value="CGST">CGST + SGST (Tamil Nadu)</option></select></label>
-      <label>Seller GSTIN <input id="mGstin" placeholder="e.g. 27AAICR8525J1ZW"></label>
-    </div>
     <div class="tablewrap"><table class="mitems" id="mItems"></table></div>
-    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button><span class="hint" style="margin:0">Taxable = Quantity &times; Rate, Tax = Taxable &times; GST %. You can also type them.</span></div>
+    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button><span class="hint" style="margin:0">Taxable = Quantity &times; Rate, Tax = 18% of Taxable, Total = Taxable + Tax. Type over any amount to change it (e.g. 12% or 5% GST).</span></div>
     <div class="savebar">
       <button class="big primary" id="mSave">&#128190; Save bill</button>
       <button class="big secondary" id="mCancel">Cancel</button>
@@ -1310,15 +1303,15 @@
   const MB = { inv: mIn(), date: mIn('date'), seller: mIn(), cdate: mIn('date'), cname: mIn() }; // bill details: typed on the bill's first line, like the Items table shows them
   MB.inv.placeholder = 'Invoice No *'; MB.seller.placeholder = 'Seller *'; MB.cname.placeholder = 'e.g. Trackon'; MB.seller.className = 'wide';
   const MCOLS = [
-    { h: 'Serial No', k: 'sno', cls: 'sno' }, { h: 'Manufacturer Part No', k: 'part' }, { h: 'Item Description *', k: 'item', cls: 'wide' },
+    { h: 'Serial No', k: 'sno', cls: 'sno' }, { h: 'Manufacturer Part No', k: 'part' }, { h: 'Item Description', k: 'item', cls: 'wide' },
     { h: 'Rate / per unit', k: 'rate', cls: 'num' }, { h: 'Quantity', k: 'qty', cls: 'num' },
     { h: 'Taxable Amount', k: 'taxable', cls: 'num', calc: true }, { h: 'Tax Amount', k: 'tax', cls: 'num', calc: true }, { h: 'Total', k: 'total', cls: 'num', calc: true },
-    { h: 'HSN', k: 'hsn' }, { h: 'Invoice No *', b: 'inv' }, { h: 'Invoice Date *', b: 'date' }, { h: 'Seller *', b: 'seller' }, { h: 'Courier Date', b: 'cdate' }, { h: 'Courier Name', b: 'cname' },
+    { h: 'HSN', k: 'hsn' }, { h: 'Invoice No', b: 'inv' }, { h: 'Invoice Date', b: 'date' }, { h: 'Seller', b: 'seller' }, { h: 'Courier Date', b: 'cdate' }, { h: 'Courier Name', b: 'cname' },
   ];
   let mRows = [];
   // Taxable = Qty x Rate, Tax = Taxable x GST %, Total = Taxable + Tax (a value typed by hand is kept)
   function mFill(x) {
-    const g = toNum($('mGst').value) || 0, q = toNum(x.qty), r = toNum(x.rate);
+    const g = 18, q = toNum(x.qty), r = toNum(x.rate);
     if (!x.own_taxable) x.taxable = q != null && r != null ? String(r2(q * r)) : '';
     const tx = toNum(x.taxable);
     if (!x.own_tax) x.tax = tx != null ? String(r2(tx * g / 100)) : '';
@@ -1362,7 +1355,7 @@
   function mOpen(on) {
     $('manual').hidden = !on;
     if (!on) return;
-    Object.values(MB).forEach((e) => { e.value = ''; }); $('mGstin').value = '';
+    Object.values(MB).forEach((e) => { e.value = ''; });
     $('mMsg').textContent = ''; $('mMsg').className = 'hint';
     mRows = [{}]; mDraw();
     $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1371,7 +1364,6 @@
   const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : ''); // 2026-12-03 -> 03-12-2026 (same as the bills)
   $('manualBtn').onclick = () => mOpen($('manual').hidden);
   $('mCancel').onclick = () => mOpen(false);
-  $('mGst').onchange = () => mCalc();
   $('mAddRow').onclick = () => { mRows.push({}); mDraw(); $('mItems').rows[mRows.length].querySelector('input[data-k=part]').focus(); };
   $('mSave').onclick = () => {
     const msg = (t, bad) => { $('mMsg').textContent = t; $('mMsg').className = 'hint ' + (bad ? 'bad' : 'ok'); };
@@ -1384,10 +1376,8 @@
     const items = lines.map((x, i) => ({ sno: String(x.sno || i + 1).trim(), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(),
       qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total) }));
     const add = (k) => r2(items.reduce((a, x) => a + (x[k] || 0), 0));
-    const g = toNum($('mGst').value) || 0, igst = $('mGstType').value === 'IGST';
-    const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date), 'GSTIN': $('mGstin').value.trim().toUpperCase(),
+    const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date),
       'Taxable Amount': String(add('taxable')), 'Tax Amount': String(add('tax')), 'Total Amount': String(add('total')),
-      'IGST %': igst && g ? g + '%' : '', 'CGST %': !igst && g ? g / 2 + '%' : '', 'SGST %': !igst && g ? g / 2 + '%' : '',
       'Courier Date': dmy(MB.cdate.value), 'Courier Name': MB.cname.value.trim() };
     const it = { name: 'Manual entry: ' + inv, file: { size: -1 }, fields, items };
     const dup = findDuplicate(it);
