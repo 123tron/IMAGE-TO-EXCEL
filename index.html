@@ -101,6 +101,11 @@
   .mitems td.calc { min-width:90px; text-align:right; font-variant-numeric:tabular-nums; color:var(--ink); }
   .mitems .xbtn { width:30px; height:30px; border:1px solid var(--bad-line); border-radius:7px; background:#fff; color:var(--bad); cursor:pointer; }
   #manual .savebar { flex-wrap:wrap; }
+  .acbox { position:absolute; z-index:60; max-width:560px; max-height:300px; overflow:auto; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 30px rgba(17,24,39,.15); font-size:13px; }
+  .acbox[hidden] { display:none; }
+  .acbox div { padding:7px 12px; white-space:nowrap; cursor:pointer; color:var(--text); border-bottom:1px solid var(--line2); }
+  .acbox div:last-child { border-bottom:none; }
+  .acbox div:hover, .acbox div.on { background:var(--accent-soft); }
 
   /* ---- items box ---- */
   .result h3 { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 14px; font-size:16px; font-weight:700; color:var(--ink); }
@@ -198,7 +203,7 @@
   <div class="card" id="manual" hidden>
     <h3>Manual entry</h3>
     <div class="tablewrap"><table class="mitems" id="mItems"></table></div>
-    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button><span class="hint" style="margin:0">Taxable = Quantity &times; Rate, Tax = 18% of Taxable, Total = Taxable + Tax. Type over any amount to change it (e.g. 12% or 5% GST).</span></div>
+    <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button></div>
     <div class="savebar">
       <button class="big primary" id="mSave">&#128190; Save bill</button>
       <button class="big secondary" id="mCancel">Cancel</button>
@@ -1348,7 +1353,8 @@
         if (c.cls === 'num') inp.inputMode = 'decimal';
         if (c.k === 'sno' && !x.sno) inp.value = x.sno = String(i + 1);
         inp.dataset.k = c.k;
-        inp.oninput = () => { x[c.k] = inp.value; if (c.calc) x['own_' + c.k] = inp.value.trim() !== ''; mCalc(); };
+        inp.oninput = () => { x[c.k] = inp.value; if (c.calc) x['own_' + c.k] = inp.value.trim() !== ''; mCalc(); if (c.k === 'part' || c.k === 'item') acShow(inp, c.k, (v) => { x[c.k] = inp.value = v; }); };
+        if (c.k === 'part' || c.k === 'item') { inp.onkeydown = acKey; inp.onblur = acHide; inp.autocomplete = 'off'; }
         td.appendChild(inp);
       });
       const del = document.createElement('button'); del.className = 'xbtn'; del.textContent = '✕'; del.title = 'Remove this line';
@@ -1379,6 +1385,43 @@
     $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
     $('mItems').querySelector('input[data-k=part]').focus();
   }
+  // ---- suggestions while typing: Part No / Item Description / Seller already saved (converted or manual) ----
+  const acBox = document.createElement('div'); acBox.className = 'acbox'; acBox.hidden = true; document.body.appendChild(acBox);
+  const acNorm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  let acItems = [], acOn = -1, acPick = null;
+  function acValues(kind) { // every different Part No / Description / Seller already saved (converted or manual)
+    const m = new Map();
+    saved.forEach((b) => {
+      const vs = kind === 'seller' ? [(b.fields || {})['Seller']] : (b.items || []).map((x) => x[kind]);
+      vs.forEach((v) => { v = String(v || '').trim(); const k = acNorm(v); if (k && !m.has(k)) m.set(k, v); });
+    });
+    return [...m.values()];
+  }
+  // typed "34": every saved value that starts with 34; each letter narrows the list
+  function acShow(inp, kind, pick) {
+    clearTimeout(acTimer);
+    const raw = inp.value.trim().toLowerCase(); if (!raw) return acHide(true);
+    const list = acValues(kind).filter((v) => v.toLowerCase().startsWith(raw)).sort((a, b) => a.localeCompare(b)).slice(0, 30);
+    if (!list.length) return acHide(true);
+    acItems = list; acOn = -1; acPick = pick;
+    acBox.innerHTML = list.map((v, i) => '<div data-i="' + i + '"><b>' + esc(v.slice(0, raw.length)) + '</b>' + esc(v.slice(raw.length)) + '</div>').join('');
+    acBox.querySelectorAll('div').forEach((d) => { d.onmousedown = (ev) => { ev.preventDefault(); acChoose(+d.dataset.i); }; });
+    const r = inp.getBoundingClientRect();
+    acBox.style.left = (r.left + window.scrollX) + 'px'; acBox.style.top = (r.bottom + window.scrollY + 4) + 'px'; acBox.style.minWidth = Math.max(220, r.width) + 'px'; acBox.hidden = false;
+  }
+  let acTimer = 0;
+  function acHide(now) { clearTimeout(acTimer); if (now === true) { acBox.hidden = true; return; } acTimer = setTimeout(() => { acBox.hidden = true; }, 120); }
+  function acChoose(i) { const e = acItems[i], f = acPick; acBox.hidden = true; if (e && f) f(e); }
+  function acKey(ev) {
+    if (acBox.hidden) return;
+    const ds = acBox.querySelectorAll('div');
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); acOn = (acOn + (ev.key === 'ArrowDown' ? 1 : -1) + ds.length) % ds.length; ds.forEach((d, i) => d.classList.toggle('on', i === acOn)); ds[acOn].scrollIntoView({ block: 'nearest' }); }
+    else if (ev.key === 'Enter' && acOn >= 0) { ev.preventDefault(); acChoose(acOn); }
+    else if (ev.key === 'Escape') acHide(true);
+  }
+  MB.seller.autocomplete = 'off';
+  MB.seller.oninput = () => acShow(MB.seller, 'seller', (v) => { MB.seller.value = v; });
+  MB.seller.onkeydown = acKey; MB.seller.onblur = acHide;
   const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : ''); // 2026-12-03 -> 03-12-2026 (same as the bills)
   $('manualBtn').onclick = () => mOpen($('manual').hidden);
   $('mCancel').onclick = () => mOpen(false);
@@ -1405,7 +1448,7 @@
     persist(true); refreshSavedInfo();
     itemView.only = null; // show every bill: the new one is added at the end, under the others
     mOpen(false);
-    $('progress').classList.remove('err'); $('progress').textContent = 'Manual bill ' + inv + ' from ' + seller + ' saved (added at the end of the Items table).';
+    $('progress').classList.remove('err'); $('progress').textContent = '';
     renderResults();
     const w = document.querySelector('#results .tablewrap'); if (w) w.scrollTop = w.scrollHeight;
     $('results').scrollIntoView({ behavior: 'smooth' });
