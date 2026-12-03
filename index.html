@@ -1701,7 +1701,8 @@
     const rows = [], groups = [];
     bills.forEach((b) => {
       const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
-      const show = keep ? its.filter((r) => keep(r.x)) : its;
+      let show = keep ? its.filter((r) => keep(r.x)) : its;
+      if (!its.length && !keep) show = [{ kind: 'row', b, x: { sno: '1', item: '', part: '', hsn: '', qty: null, rate: null, taxable: null, tax: null, total: null, man: 1 }, i: 1, empty: true }]; // a bill with no item lines still gets a line, so it can be seen, typed in or deleted
       if (!show.length) return;
       if (cmp) show.sort(cmp);
       groups.push({ b, its, show });
@@ -1804,7 +1805,7 @@
         if (NUMH.has(c.h)) td.classList.add('num');
         const v = cellText(r, c);
         if (r.kind === 'row') {
-          if (c.k) edit(td, v, (t) => { const g0 = r.x.taxable && r.x.tax != null ? r.x.tax / r.x.taxable * 100 : null; r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (['qty', 'rate', 'taxable', 'tax'].includes(c.k)) relineBill(r.b, r.x, c.k, g0); });
+          if (c.k) edit(td, v, (t) => { if (r.empty) { r.b.items = r.b.items || []; if (!r.b.items.includes(r.x)) r.b.items.push(r.x); } const g0 = r.x.taxable && r.x.tax != null ? r.x.tax / r.x.taxable * 100 : null; r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (['qty', 'rate', 'taxable', 'tax'].includes(c.k)) relineBill(r.b, r.x, c.k, g0); });
           else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
@@ -1815,6 +1816,7 @@
         if (r.b) { // self-check marks
           const wb = warns.get(r.b) || warns.set(r.b, billWarn(r.b)).get(r.b);
           if (r.kind === 'row' && r.first && c.bill) markWarn(td, wb[c.h]);
+          else if (r.empty && c.k === 'item') markWarn(td, 'No item lines were read from this bill. Type them here, or delete the bill.');
           else if (r.kind === 'total' && c.fk) markWarn(td, wb[c.fk]);
           else if (r.kind === 'total' && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) markWarn(td, wb['Total Amount']);
         }
