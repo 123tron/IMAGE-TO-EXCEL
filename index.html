@@ -835,6 +835,7 @@
         }
       }
       [x.tax, x.total] = fixTax(x.taxable, x.tax, x.total);
+      if (!x.man && x.total == null && x.tax == null && x.taxable != null) { x.total = x.taxable; x.tot0 = 1; } // no tax on the line: the line's printed amount is its Total
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
         /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part))))
@@ -1358,7 +1359,7 @@
       const c = chg && chg.v.find((v) => Math.abs(r2(S + v) - tx) < 0.01);
       if (c && !xs.some((x) => /charge|shipping|freight/i.test(x.item) && Math.abs((x.taxable || 0) - c) < 0.01)) {
         const ct = r2(c * g / 100), name = (chg.lab.replace(/\s*\(.*$/, '').replace(/\s*charges?$/i, '') + ' Charges').replace(/^./, (z) => z.toUpperCase());
-        xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: null, total: null }); void ct; // the charge as printed
+        xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: null, total: c, tot0: 1 }); void ct; // the charge as printed
       }
       return;
     }
@@ -1377,7 +1378,7 @@
       if (!amt || Math.abs(amt - gap) > 1 || xs.some((x) => /charge/i.test(x.item) && Math.abs(n(x.taxable) - amt) < 1)) continue;
       const tax = Math.round(n(f['Tax Amount']) * amt / billTx * 100) / 100; // same GST % as the rest of the bill
       const name = m[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase());
-      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax: null, total: null }); void tax; // the charge as printed
+      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax: null, total: amt, tot0: 1 }); void tax; // the charge as printed
       return;
     }
   }
@@ -1676,7 +1677,8 @@
   // a changed Rate / Quantity: Taxable = Rate x Quantity, Tax at the line's own GST % (else the bill's, else 18%), Total = Taxable + Tax;
   // then the bill's Taxable / Tax / Total = the lines added up, so the Invoice Total row matches
   function relineBill(b, x, k) { // the only formula: Taxable = Rate x Quantity (Tax and Total stay as on the bill)
-    if ((k === 'qty' || k === 'rate') && x.qty != null && x.rate != null) x.taxable = Math.round(x.qty * x.rate * 100) / 100;
+    if ((k === 'qty' || k === 'rate') && x.qty != null && x.rate != null) { x.taxable = Math.round(x.qty * x.rate * 100) / 100; if (x.tot0 && x.tax == null) x.total = x.taxable; }
+    if (k === 'total' || k === 'tax') delete x.tot0;
   }
 
   // self-checks on a bill: { 'Invoice No' | 'Invoice Date' | 'Seller' | 'Taxable Amount' | 'Total Amount': tip }.
@@ -1698,7 +1700,7 @@
     const near = (a, z) => Math.abs(a - z) <= Math.max(1.5, z * 0.005); // round off
     const tx = num(f['Taxable Amount']), stx = add('taxable');
     if (tx != null && stx != null && !near(stx, tx)) w['Taxable Amount'] = 'The item lines add up to ' + money(stx) + ' but the bill says ' + money(tx) + '. An item line may be missing or wrong.';
-    const tot = num(f['Total Amount']), stot = add('total');
+    const tot = num(f['Total Amount']), stot = its.every((x) => num(x.tax) != null) ? add('total') : null; // line Totals without tax can't be checked against the bill total
     if (tot != null && stot != null && !near(stot, tot)) w['Total Amount'] = 'The item lines add up to ' + money(stot) + ' but the bill total is ' + money(tot) + '. A charge (freight, shipping) or an item line may be missing. Please check.';
     if (!its.length) w['Total Amount'] = w['Total Amount'] || 'No item lines were read from this bill. Please check.';
     return w;
@@ -1814,7 +1816,7 @@
         if (NUMH.has(c.h)) td.classList.add('num');
         const v = cellText(r, c);
         if (r.kind === 'row') {
-          if (c.k) edit(td, v, (t) => { if (r.empty) { r.b.items = r.b.items || []; if (!r.b.items.includes(r.x)) r.b.items.push(r.x); } r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (c.k === 'qty' || c.k === 'rate') relineBill(r.b, r.x, c.k); });
+          if (c.k) edit(td, v, (t) => { if (r.empty) { r.b.items = r.b.items || []; if (!r.b.items.includes(r.x)) r.b.items.push(r.x); } r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; relineBill(r.b, r.x, c.k); });
           else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
