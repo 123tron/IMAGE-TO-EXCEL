@@ -1311,8 +1311,7 @@
     const f = it.fields || {}, L = (it.rows && it.rows.cells) || [], xs = it.items || [], r2 = (v) => Math.round(v * 100) / 100;
     const nf = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
     const tx0 = nf('Taxable Amount'), tax0 = nf('Tax Amount'), tot0 = nf('Total Amount');
-    const okRate = (tx, tax) => tx > 0 && [0, 3, 5, 12, 18, 28].some((g) => Math.abs(tax - tx * g / 100) <= Math.max(0.6, tx * g / 100 * 0.002)); // Tax = Taxable x a GST rate
-    if (tx0 != null && tax0 != null && tot0 != null && Math.abs(tx0 + tax0 - tot0) <= 1 && (okRate(tx0, tax0) || tax0 < tx0 * 0.3)) return; // already adds up (a tax over 30% of the taxable is a misread)
+    if (tx0 != null && tax0 != null && tot0 != null && Math.abs(tx0 + tax0 - tot0) <= 1) return; // already adds up
     if (!xs.length || xs.some((x) => x.taxable == null)) return;
     const S = r2(xs.reduce((a, x) => a + x.taxable, 0));
     const reads = (t) => { // every way to read one amount
@@ -1324,13 +1323,11 @@
     const lineAmt = (test) => { for (const cs of L) { const lab = cs.find((c) => test(clean(c.text))); if (!lab) continue; const ms = cs.filter((c) => c.x0 > lab.x1 && /\d[.,]\d{2}\s*$/.test(c.text)); if (ms.length) return { lab: clean(lab.text), v: reads(ms[ms.length - 1].text) }; } return null; };
     const chg = lineAmt((t) => /^(shipping|freight|courier|transport(ation)?|packing|forwarding|delivery|postage)\b/i.test(t) && t.length < 40);
     const sub = lineAmt((t) => /^sub\s*-?\s*total\b|\bexcl\.?\s*tax/i.test(t));
-    const disc = lineAmt((t) => /^(via\s*wallet|wallet|discount|coupon|less\b)/i.test(t) && t.length < 40); // taken off before tax
     const gst = lineAmt((t) => /^(i|c|s)?gst\b[^a-z]*$|^(total\s*)?tax(\s*amount)?\s*:?$/i.test(t));
     const tot = lineAmt((t) => /^(grand\s*)?total(\s*amount)?\s*:?$/i.test(t));
     const pm = (gst && gst.lab.match(/(\d{1,2}(?:\.\d+)?)\s*%/)) || String(it.text || '').match(/\b[ICS]?GST\s*@?\s*(\d{1,2}(?:\.\d+)?)\s*%/i);
     const rates = pm ? [+pm[1]] : [18, 12, 5, 28];
-    const ds = disc ? disc.v.filter((d) => d > 0) : [];
-    const txs = [S].concat(chg ? chg.v.map((c) => r2(S + c)) : [], ds.map((d) => r2(S - d)), chg ? chg.v.flatMap((c) => ds.map((d) => r2(S + c - d))) : [], sub ? sub.v : []);
+    const txs = [S].concat(chg ? chg.v.map((c) => r2(S + c)) : [], sub ? sub.v : []);
     for (const tx of txs) for (const g of rates) {
       const want = r2(tx * g / 100);
       const tax = gst && gst.v.length ? gst.v.find((v) => Math.abs(v - want) <= Math.max(0.6, want * 0.002)) : (tot ? want : null);
@@ -1338,18 +1335,12 @@
       const total = tot && tot.v.find((v) => Math.abs(tx + tax - v) <= 1);
       if (tot && total == null) continue;
       f['Taxable Amount'] = String(tx); f['Tax Amount'] = String(tax); if (total != null) f['Total Amount'] = String(total);
-      const c = chg && chg.v.find((v) => Math.abs(r2(S + v) - tx) < 0.01 || ds.some((d) => Math.abs(r2(S + v - d) - tx) < 0.01));
+      const c = chg && chg.v.find((v) => Math.abs(r2(S + v) - tx) < 0.01);
       if (c && !xs.some((x) => /charge|shipping|freight/i.test(x.item) && Math.abs((x.taxable || 0) - c) < 0.01)) {
         const ct = r2(c * g / 100), name = (chg.lab.replace(/\s*\(.*$/, '').replace(/\s*charges?$/i, '') + ' Charges').replace(/^./, (z) => z.toUpperCase());
         xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: ct, total: r2(c + ct) });
       }
       return;
-    }
-    // nothing fits but the tax is clearly wrong ("Tax 1650" on Taxable 1650): Tax = Taxable x GST %, Total = Taxable + Tax
-    const tx = tx0 != null ? tx0 : S;
-    if (tx > 0 && tax0 != null && tax0 >= tx * 0.3) {
-      const g = pm ? +pm[1] : 18, tax = r2(tx * g / 100);
-      f['Taxable Amount'] = String(tx); f['Tax Amount'] = String(tax); f['Total Amount'] = String(r2(tx + tax));
     }
   }
   // "Transport Charges 120.00" printed under the items (not as an item line): add it as a line,
