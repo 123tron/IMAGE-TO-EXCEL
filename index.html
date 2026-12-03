@@ -210,14 +210,14 @@
     <div class="bar">
       <button class="big primary" id="indivBtn">Download Individual</button>
       <button class="big secondary" id="joinedBtn">Download Joined</button>
+      <button class="big secondary" id="importBtn" title="Bring back bills from a Joined Excel downloaded from here">&#11014; Import Joined Excel</button>
+      <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
     <p class="hint" id="savedInfo"></p>
     <div class="bar" style="font-size:13px">
       <button id="selectBtn" class="small">&#9745; Select</button>
       <button id="delSelBtn" class="small danger" hidden>&#128465; Delete selected (0)</button>
       <button id="delAllBtn" class="small danger">&#128465; Delete all</button>
-      <button id="importBtn" class="small">Add an old Joined Excel file</button>
-      <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
     <div id="delAllBox" class="otpbox" hidden></div>
     
@@ -816,7 +816,9 @@
       if (x.total == null && x.taxable != null && x.tax != null) x.total = +(x.taxable + x.tax).toFixed(2);
       return x;
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
-        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part)))));
+        /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part))))
+      || (x.taxable != null && /\bcharges?\b/i.test(x.item)) // "Transport Charges 120.00" added under the items: keep it when the page loads again
+      || (x.man && x.item.trim())); // typed in Manual entry: always kept
   }
   // taxable + tax should equal total; if one was misread (6 vs 8, 9 vs 8...), fix it using the GST rates 5/12/18/28%
   function fixTax(taxable, tax, total) {
@@ -1063,7 +1065,9 @@
   }
   function refreshSavedInfo() {
     
-    $('downloads').style.display = saved.length || recent.length ? 'block' : 'none';
+    const any = !!(saved.length || recent.length);
+    $('downloads').style.display = 'block'; // always shown: Import Joined Excel works even with no bills
+    ['indivBtn', 'joinedBtn', 'selectBtn', 'delAllBtn'].forEach((k) => { $(k).disabled = !any; });
   }
   function persist(now) {
     saveLocal();
@@ -1214,6 +1218,20 @@
     if (!f) return;
     try {
       const wb = XLSX.read(await f.arrayBuffer());
+      if (wb.Sheets['Data']) { // a Joined Excel from this app: bring every bill back exactly as it was saved
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets['Data'], { header: 1, defval: '', raw: true }).slice(1), parts = new Map();
+        rows.forEach((r) => { if (r[0] !== '') parts.set(r[0], (parts.get(r[0]) || '') + String(r[1])); });
+        let n = 0, dup = 0;
+        for (const j of parts.values()) {
+          const b = JSON.parse(j), it = { name: b.name, file: { size: b.size }, fields: b.fields || {}, items: b.items || [] };
+          if (findDuplicate(it)) { dup++; continue; }
+          saved.push({ id: rid(), name: b.name, size: b.size, fields: it.fields, items: it.items }); n++;
+        }
+        itemView.only = null; persist(true); refreshSavedInfo(); renderResults();
+        $('progress').classList.remove('err');
+        $('progress').textContent = 'Imported ' + n + ' bill(s) from ' + f.name + '.' + (dup ? ' Skipped ' + dup + ' bill(s) already saved.' : '');
+        return;
+      }
       const hasInv = !!wb.Sheets['Invoices'] || !wb.Sheets['Items']; // new Excel files have only the Items sheet
       const ws = hasInv ? (wb.Sheets['Invoices'] || wb.Sheets[wb.SheetNames[0]]) : null;
       const data = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) : [];
@@ -1374,7 +1392,7 @@
     if (lines.some((x) => toNum(x.taxable) == null)) return msg('Every item line needs Quantity and Rate (or a Taxable Amount).', true);
     const num = (v) => toNum(v);
     const items = lines.map((x, i) => ({ sno: String(x.sno || i + 1).trim(), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(),
-      qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total) }));
+      qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total), man: 1 }));
     const add = (k) => r2(items.reduce((a, x) => a + (x[k] || 0), 0));
     const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date),
       'Taxable Amount': String(add('taxable')), 'Tax Amount': String(add('tax')), 'Total Amount': String(add('total')),
@@ -1790,6 +1808,11 @@
     const ir = withGrand(billRows(list)); // same columns as the page: each bill's lines, then its Invoice Total, then the Grand Total
     if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)].concat(ir.map((r) => VIEW_COLS.map((c) => cellText(r, c))))), 'Items'); // first sheet
     if (!ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)]), 'Items'); // a bill with no item lines: empty sheet with the headings
+    // hidden "Data" sheet: every bill exactly as saved (all fields + items), so Import Joined Excel brings it back the same
+    const drows = [['Bill', 'Data']];
+    list.forEach((b, i) => { const j = JSON.stringify({ name: b.name, size: b.size, fields: b.fields, items: b.items || [] }); for (let k = 0; k < j.length; k += 30000) drows.push([i + 1, j.slice(k, k + 30000)]); });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(drows), 'Data');
+    wb.Workbook = wb.Workbook || {}; wb.Workbook.Sheets = wb.SheetNames.map((n) => ({ Hidden: n === 'Data' ? 1 : 0 }));
 
   }
   // "Nanotronics_purchase_01-12-26": today's date as dd-mm-yy (a file name can't have "/")
