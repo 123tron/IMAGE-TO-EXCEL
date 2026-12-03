@@ -1615,6 +1615,20 @@
     { h: 'Courier Name', bill: { get: (b) => b.fields['Courier Name'] || b.fields['Courier Address'] || '', set: (b, v) => { b.fields['Courier Name'] = v; delete b.fields['Courier Address']; } }, wide: true },
   ];
   const NUMK = ['qty', 'rate', 'taxable', 'tax', 'total'];
+  // a changed Rate / Quantity: Taxable = Rate x Quantity, Tax at the line's own GST % (else the bill's, else 18%), Total = Taxable + Tax;
+  // then the bill's Taxable / Tax / Total = the lines added up, so the Invoice Total row matches
+  function relineBill(b, x, k, g0) {
+    const r2 = (v) => Math.round(v * 100) / 100, pc = (f) => { const m = String((b.fields || {})[f] || '').match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+    const gst = g0 != null && g0 > 0 && g0 <= 28.5 ? g0 : (pc('IGST %') || (pc('CGST %') + pc('SGST %')) || 18);
+    if ((k === 'qty' || k === 'rate') && x.qty != null && x.rate != null) x.taxable = r2(x.qty * x.rate);
+    if (k !== 'tax' && x.taxable != null) x.tax = r2(x.taxable * gst / 100);
+    if (x.taxable != null) x.total = r2(x.taxable + (x.tax || 0));
+    const its = b.items || [];
+    if (its.every((y) => y.taxable != null)) {
+      const add = (f) => r2(its.reduce((a, y) => a + (y[f] || 0), 0));
+      b.fields['Taxable Amount'] = String(add('taxable')); b.fields['Tax Amount'] = String(add('tax')); b.fields['Total Amount'] = String(r2(add('taxable') + add('tax')));
+    }
+  }
   // self-checks on a bill: { 'Invoice No' | 'Invoice Date' | 'Seller' | 'Taxable Amount' | 'Total Amount': tip }.
   // A cell that fails gets a yellow mark and a "please check" tip, so a wrong read is seen before it is trusted.
   const SENTENCE = /\b(the|is|are|was|will|shall|any|our|your|we|you|liability|payment|terms|conditions|subject|jurisdiction|goods|received|interest|claims?)\b/i;
@@ -1749,7 +1763,7 @@
         if (NUMH.has(c.h)) td.classList.add('num');
         const v = cellText(r, c);
         if (r.kind === 'row') {
-          if (c.k) edit(td, v, (t) => { r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; });
+          if (c.k) edit(td, v, (t) => { const g0 = r.x.taxable && r.x.tax != null ? r.x.tax / r.x.taxable * 100 : null; r.x[c.k] = NUMK.includes(c.k) ? toNum(t) : t; if (['qty', 'rate', 'taxable', 'tax'].includes(c.k)) relineBill(r.b, r.x, c.k, g0); });
           else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
