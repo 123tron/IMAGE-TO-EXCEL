@@ -691,6 +691,7 @@
         if (d) { f['Invoice Date'] = d; break outer; }
       }
     }
+    if (f['Invoice No']) f['Invoice No'] = f['Invoice No'].replace(/[\s,.;:]+$/, ''); // "ST10112613915,"
     const dm = (f['Invoice No'] || '').match(DATE);
     if (dm) { f['Invoice No'] = f['Invoice No'].replace(DATE, ''); if (!f['Invoice Date']) f['Invoice Date'] = dm[1]; }
     const pg = all.match(/\bpage\s*\d+\s*of\s*\d+/i); f['Page'] = pg ? pg[0] : '';
@@ -777,7 +778,7 @@
     if (/\bhsn|sac\b/.test(t)) return 'hsn';
     if (/(amount|total|value|price-\s*[a-z]{3}\b)/.test(t) && !/\bper\b|unit|rate/.test(t)) return 'amount';
     if (/\b(rate|hate|price|unit\s*(price|cost)|mrp)\b/.test(t)) return 'rate';
-    if (/\b(part\s*(no|number|#)|mfr|mpn|cust(omer)?\s*part|model)\b/.test(t)) return 'part';
+    if (/\b(part\s*(no|number|#)|mfr|mpn|sku|cust(omer)?\s*part|model)\b/.test(t)) return 'part';
     if (/(descr|particular|item|product|material|goods|services?\b|manufacturer|destination)/.test(t)) return 'desc';
     if (/\b(consignment|awb|docket|tracking|pod)\b/.test(t)) return 'part';
     if (/^(date|weight|wt\.?)$/.test(t.trim())) return 'other';
@@ -836,6 +837,7 @@
   }
   // OCR often glues HSN and rate together ("85446037.88" = HSN 854460 + rate 37.88) or splits the HSN ("85461 000")
   function fixHsn(r) {
+    { const rs = String(r.rate || '').match(/\d[\d,]*\.\d+/g); if (rs && rs.length > 1) r.rate = rs[rs.length - 1]; } // "Regular Price | Disc Price": the price paid is the last one
     if (r.hsn) r.hsn = r.hsn.replace(/^[^\d]*[A-Za-z][^\d]*(?=\d{4})/, ''); // "Cashino 84732900": words that spilled into the HSN column
     if (r.hsn) {
       const m = r.hsn.match(/^\s*(\d{2,8})\s+(\d{1,6})(?=\s|$)/);
@@ -960,7 +962,7 @@
             if (r.desc && /serial\s*no/i.test(r.desc)) last.serial = true;
             const note = (t) => /^[\d\s,.\-]*\]\s*$/.test(t) || (/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(t) && /\d/.test(t) && t.split(/\s+/).length <= 5); // "40161]" left from "[ SKU#:", "1 TO 3 June." delivery note
             if (r.desc && !sn(r.desc) && !note(r.desc.trim())) last.item = clean(last.item + ' ' + r.desc);
-            if (r.part && !sn(r.part)) last.part = clean(last.part + ' ' + r.part);
+            if (r.part && !sn(r.part)) { if (!/\d/.test(r.part) && /\d/.test(last.part)) last.item = clean(last.item + ' ' + r.part); else last.part = clean(last.part + ' ' + r.part); } // "Soldron" wrapped under the SKU column is still the name
           }
         } else blank++;
       }
@@ -1302,6 +1304,45 @@
       x.item = String(x.item || '').replace(new RegExp('^\\W{0,2}' + n + '[(|!\\]}]\\s*(?=\\w)'), '').replace(/^\S?[|!]\s*(?=\w)/, '').replace(new RegExp('^' + n + '[1lI|!](?=[A-Z]{2})'), '').replace(/^[-.,'`~]+\s*(?=\w)/, '');
     });
   }
+  // the amounts under the items ("Shipping 85.00 / Subtotal 1,756.45 / GST 18% 316.16 / Total 2,072.61") often lose or gain a digit
+  // in a photo (the ₹ sign is read as 3, 2, 7 or X). Try each reading and keep the one where the sums work:
+  // Taxable = items (+ charge), Tax = Taxable x GST %, Total = Taxable + Tax. A shipping/freight charge becomes its own line.
+  function fixFooter(it) {
+    const f = it.fields || {}, L = (it.rows && it.rows.cells) || [], xs = it.items || [], r2 = (v) => Math.round(v * 100) / 100;
+    const nf = (k) => (f[k] && MONEY.test(f[k]) ? toNum(f[k]) : null);
+    const tx0 = nf('Taxable Amount'), tax0 = nf('Tax Amount'), tot0 = nf('Total Amount');
+    if (tx0 != null && tax0 != null && tot0 != null && Math.abs(tx0 + tax0 - tot0) <= 1) return; // already adds up
+    if (!xs.length || xs.some((x) => x.taxable == null)) return;
+    const S = r2(xs.reduce((a, x) => a + x.taxable, 0));
+    const reads = (t) => { // every way to read one amount
+      const n = normMoney(String(t || '').replace(/^[Xx×Zz₹%]+(?=\d)/, '')), out = [];
+      if (/^\d[\d,]*\.\d{1,2}$/.test(n)) out.push(toNum(n));
+      const m = n.match(/^[2378](\d{1,3}(?:,\d{2,3})*\.\d{2}|\d+\.\d{2})$/); if (m) out.push(toNum(m[1])); // "3316.16" = ₹316.16
+      return out;
+    };
+    const lineAmt = (test) => { for (const cs of L) { const lab = cs.find((c) => test(clean(c.text))); if (!lab) continue; const ms = cs.filter((c) => c.x0 > lab.x1 && /\d[.,]\d{2}\s*$/.test(c.text)); if (ms.length) return { lab: clean(lab.text), v: reads(ms[ms.length - 1].text) }; } return null; };
+    const chg = lineAmt((t) => /^(shipping|freight|courier|transport(ation)?|packing|forwarding|delivery|postage)\b/i.test(t) && t.length < 40);
+    const sub = lineAmt((t) => /^sub\s*-?\s*total\b|\bexcl\.?\s*tax/i.test(t));
+    const gst = lineAmt((t) => /^(i|c|s)?gst\b[^a-z]*$|^(total\s*)?tax(\s*amount)?\s*:?$/i.test(t));
+    const tot = lineAmt((t) => /^(grand\s*)?total(\s*amount)?\s*:?$/i.test(t));
+    const pm = (gst && gst.lab.match(/(\d{1,2}(?:\.\d+)?)\s*%/)) || String(it.text || '').match(/\b[ICS]?GST\s*@?\s*(\d{1,2}(?:\.\d+)?)\s*%/i);
+    const rates = pm ? [+pm[1]] : [18, 12, 5, 28];
+    const txs = [S].concat(chg ? chg.v.map((c) => r2(S + c)) : [], sub ? sub.v : []);
+    for (const tx of txs) for (const g of rates) {
+      const want = r2(tx * g / 100);
+      const tax = gst && gst.v.length ? gst.v.find((v) => Math.abs(v - want) <= Math.max(0.6, want * 0.002)) : (tot ? want : null);
+      if (tax == null) continue;
+      const total = tot && tot.v.find((v) => Math.abs(tx + tax - v) <= 1);
+      if (tot && total == null) continue;
+      f['Taxable Amount'] = String(tx); f['Tax Amount'] = String(tax); if (total != null) f['Total Amount'] = String(total);
+      const c = chg && chg.v.find((v) => Math.abs(r2(S + v) - tx) < 0.01);
+      if (c && !xs.some((x) => /charge|shipping|freight/i.test(x.item) && Math.abs((x.taxable || 0) - c) < 0.01)) {
+        const ct = r2(c * g / 100), name = (chg.lab.replace(/\s*\(.*$/, '').replace(/\s*charges?$/i, '') + ' Charges').replace(/^./, (z) => z.toUpperCase());
+        xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: c, tax: ct, total: r2(c + ct) });
+      }
+      return;
+    }
+  }
   // "Transport Charges 120.00" printed under the items (not as an item line): add it as a line,
   // so the item lines add up to the bill's Taxable / Total (only when the numbers really match)
   function addCharges(it) {
@@ -1481,7 +1522,7 @@
         it.rows = toRows(it.words); it.fields = extractFields(it.rows); it.items = extractItems(it.rows); it.cells = it.rows.cells;
         if (it.items && it.items.length) cleanDescs(it);
         it.text = text != null ? text : (it.rows.cells || []).map((cs) => cs.map((c) => c.text).join('  ')).join('\n');
-        if (it.items && it.items.length) addCharges(it);
+        if (it.items && it.items.length) { fixFooter(it); addCharges(it); }
         it.deg = deg;
         it.done = true;
         const dup = findDuplicate(it);
