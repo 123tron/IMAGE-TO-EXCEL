@@ -168,6 +168,55 @@
     .filterbar label, .filterbar input, .filterbar input[type=date] { width:100%; }
     button.big { flex:1; height:auto; min-height:42px; padding:8px 12px; font-size:14px; }
   }
+
+  /* ===== professional look (layout and colours only) ===== */
+  :root { --bg:#eef1f6; --band:#1b3354; --band2:#24456f; }
+  body { background:linear-gradient(180deg,var(--band) 0,var(--band2) 150px,var(--bg) 150px,var(--bg) 100%); }
+  body.locked { background:radial-gradient(900px 420px at 50% 0%,#2d5285 0%,transparent 70%),linear-gradient(180deg,var(--band) 0,var(--band2) 260px,var(--bg) 260px); }
+  header.topbar { background:transparent; backdrop-filter:none; border-bottom:1px solid rgba(255,255,255,.12); box-shadow:none; }
+  header.topbar.scrolled, header.topbar { background:linear-gradient(90deg,var(--band),var(--band2)); }
+  .logo { background:#fff; color:var(--band); box-shadow:0 4px 14px rgba(0,0,0,.25); }
+  .brand h1 { color:#fff; }
+  .brand small { color:rgba(255,255,255,.72); }
+  #syncInfo { background:rgba(255,255,255,.12); color:#d9f7e3; border-color:rgba(255,255,255,.22); }
+  #syncInfo.bad { background:#fdecec; color:var(--bad); border-color:var(--bad-line); }
+  #userBar { border-left-color:rgba(255,255,255,.22); color:rgba(255,255,255,.75); }
+  #userBar b { color:#fff; }
+  #userBar button { background:rgba(255,255,255,.1); color:#fff; border-color:rgba(255,255,255,.35); }
+  #userBar button:hover { background:rgba(255,255,255,.2); border-color:#fff; }
+  .card { border-color:#e3e8ef; box-shadow:0 1px 2px rgba(16,24,40,.05), 0 8px 24px rgba(16,24,40,.06); }
+  .sectitle { display:flex; align-items:center; gap:12px; margin:0 0 16px; padding-bottom:14px; border-bottom:1px solid var(--line2); }
+  .sectitle b { display:block; font-size:16px; color:var(--ink); }
+  .sectitle small { display:block; font-size:12.5px; color:var(--muted); }
+  .secicon { flex:none; width:34px; height:34px; border-radius:9px; display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); font-size:18px; font-weight:700; }
+  .addgrid { display:flex; gap:20px; align-items:stretch; }
+  .addgrid #drop { flex:1; max-width:none; margin:0; padding:22px 10px; display:flex; flex-direction:column; justify-content:center; }
+  .addside { flex:none; width:220px; display:flex; flex-direction:column; gap:10px; justify-content:center; }
+  .addside button.big { width:100%; }
+  .addcard .bar:has(#progress:empty) { display:none; }
+  .addcard .bar { margin-top:12px; }
+  .dlrow { margin-bottom:4px; }
+  .billtools { margin-top:12px; padding-top:12px; border-top:1px dashed var(--line); font-size:13px; }
+  .tlabel { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.4px; }
+  .result h3 { padding-bottom:12px; border-bottom:1px solid var(--line2); font-size:17px; }
+  .filterbar { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); }
+  .filterbar > button { justify-self:start; }
+  .filterbar input, .filterbar input[type=date] { width:100%; }
+  .filterbar #fCount { grid-column:1/-1; }
+  .tablewrap { max-height:calc(100vh - 150px); min-height:300px; border-color:#dfe4ec; }
+  th { background:#eef2f8; color:#24364f; border-bottom:2px solid #d5dde9; text-transform:none; }
+  tbody tr:nth-child(even):not(.picked):not(.total):not(.addline) td { background:#fbfcfe; }
+  tr.total td, td.joined { background:#f3f6fb; color:var(--band); border-top:1px solid #d5dde9; border-bottom:2px solid #c9d3e2; }
+  tr.total:hover td { background:#f3f6fb; }
+  tr.picked td { background:var(--bad-bg); }
+  table tr td.warn, table tr.total td.warn { background:var(--warn-bg); }
+  footer { background:transparent; border-top:1px solid #dde3ec; }
+  @media (max-width:760px) {
+    body { background:linear-gradient(180deg,var(--band) 0,var(--band2) 110px,var(--bg) 110px); }
+    .addgrid { flex-direction:column; }
+    .addside { width:100%; flex-direction:row; }
+    .filterbar { grid-template-columns:1fr 1fr; }
+  }
 </style>
 </head>
 <body>
@@ -184,23 +233,23 @@
 <div id="auth" class="card authwrap" hidden></div>
 <main id="app" hidden>
  
-  <div class="card">
+  <section class="card addcard">
+    <div class="sectitle"><span class="secicon">&#43;</span><div><b>Add bills</b><small>Choose bill photos or PDFs, then click Convert. Or type a bill by hand.</small></div></div>
+    <div class="addgrid">
     <div id="drop">
       <div style="margin-bottom:8px;color:var(--accent)"><svg width="44" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"/></svg></div>
       <div><strong>Click to choose images or PDFs</strong> or drag &amp; drop them here</div>
       <div class="hint">JPG, PNG, WEBP, BMP or PDF.</div>
     </div>
-    <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf" multiple>
-    <div class="files" id="files"></div>
-  </div>
-
-  <div class="card">
-    <div class="bar">
+    <div class="addside">
       <button class="big primary" id="convertBtn" disabled>Convert</button>
       <button class="big secondary" id="manualBtn" title="Type a bill by hand">&#9998; Manual entry</button>
-      <div id="progress"></div><!-- needed: shows convert progress and messages (empty until there is something to say) -->
     </div>
-  </div>
+    </div>
+    <input type="file" id="fileInput" accept="image/*,application/pdf,.pdf" multiple>
+    <div class="files" id="files"></div>
+    <div class="bar"><div id="progress"></div></div><!-- needed: shows convert progress and messages (empty until there is something to say) -->
+  </section>
 
   <div class="card" id="manual" hidden>
     <h3>Manual entry</h3>
@@ -214,14 +263,16 @@
   </div>
 
   <div class="card downloads" id="downloads">
-    <div class="bar">
+    <div class="sectitle"><span class="secicon">&#8645;</span><div><b>Excel</b><small>Download the saved bills, or bring bills back from an Excel.</small></div></div>
+    <div class="bar dlrow">
       <button class="big primary" id="indivBtn">Download Individual</button>
       <button class="big secondary" id="joinedBtn">Download Joined</button>
       <button class="big secondary" id="importBtn" title="Bring back bills from a Joined Excel downloaded from here">&#11014; Import Joined Excel</button>
       <input type="file" id="importInput" accept=".xlsx,.xls" style="display:none">
     </div>
     <p class="hint" id="savedInfo"></p>
-    <div class="bar" style="font-size:13px">
+    <div class="bar billtools">
+      <span class="tlabel">Saved bills:</span>
       <button id="selectBtn" class="small">&#9745; Select</button>
       <button id="delSelBtn" class="small danger" hidden>&#128465; Delete selected (0)</button>
       <button id="delAllBtn" class="small danger">&#128465; Delete all</button>
