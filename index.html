@@ -1170,7 +1170,8 @@
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     try {
-      const wb = XLSX.read(await f.arrayBuffer());
+      const wb = XLSX.read(await f.arrayBuffer(), { cellDates: true });
+      const dcell = (v) => { if (!(v instanceof Date)) return v; const d = new Date(v.getTime() + 12 * 3600e3); return String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear(); }; // Excel date -> 25-09-2026
       if (wb.Sheets['Data']) { // a Joined Excel from this app: bring every bill back exactly as it was saved
         const rows = XLSX.utils.sheet_to_json(wb.Sheets['Data'], { header: 1, defval: '', raw: true }).slice(1), parts = new Map();
         rows.forEach((r) => { if (r[0] !== '') parts.set(r[0], (parts.get(r[0]) || '') + String(r[1])); });
@@ -1185,7 +1186,9 @@
         $('progress').textContent = '';
         return;
       }
-      const hasInv = !!wb.Sheets['Invoices'] || !wb.Sheets['Items']; // new Excel files have only the Items sheet
+      // the items sheet: "Items", or any sheet with the Items table headings (an Excel made by hand in the same columns)
+      const iName = wb.Sheets['Items'] ? 'Items' : wb.SheetNames.find((nm) => { const h = (XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, defval: '' })[0] || []).map((x) => String(x).trim()); return h.includes('Item Description') && (h.includes('Quantity') || h.includes('Taxable Amount')); });
+      const hasInv = !!wb.Sheets['Invoices'] || !iName; // new Excel files have only the Items sheet
       const ws = hasInv ? (wb.Sheets['Invoices'] || wb.Sheets[wb.SheetNames[0]]) : null;
       const data = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false }) : [];
       const head = (data[0] || []).map((h) => String(h).trim());
@@ -1196,9 +1199,9 @@
         if (invKey(fields).length >= 3 ? saved.some((b) => sameBill(b.fields, fields)) : saved.some((b) => b.name === fields['Image'])) { dup++; return; }
         const nb = { id: rid(), name: fields['Invoice No'] || fields['Order No'] || ('Row ' + (n + 1)), fields, items: [] }; saved.push(nb); added.push(nb); n++;
       });
-      const iws = wb.Sheets['Items'];
+      const iws = iName && wb.Sheets[iName];
       if (iws) {
-        const idata = XLSX.utils.sheet_to_json(iws, { header: 1, defval: '', raw: true });
+        const idata = XLSX.utils.sheet_to_json(iws, { header: 1, defval: '', raw: true }).map((r) => r.map(dcell));
         const ih = (idata[0] || []).map((h) => String(h).trim()); const col = (...hs) => { for (const h of hs) if (ih.indexOf(h) >= 0) return ih.indexOf(h); return -1; };
         let lastB = null; const skip = new Set();
         idata.slice(1).forEach((r) => {
@@ -1230,7 +1233,7 @@
           lastB = b || null;
           if (!b) return;
           const g = (...hs) => (col(...hs) >= 0 ? r[col(...hs)] : '');
-          b.items.push({ item: String(g('Item Description', 'Item') || ''), part: String(g('Manufacturer Part No', 'Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Quantity', 'Qty')), rate: toNum(g('Rate / per unit', 'Rate')),
+          b.items.push({ sno: String(g('Serial No') ?? '').trim() || undefined, man: 1, item: String(g('Item Description', 'Item') || ''), part: String(g('Manufacturer Part No', 'Part No') || ''), hsn: String(g('HSN') || ''), qty: toNum(g('Quantity', 'Qty')), rate: toNum(g('Rate / per unit', 'Rate')),
             taxable: toNum(g('Taxable Amount') !== '' ? g('Taxable Amount') : g('Amount')), tax: toNum(g('Tax Amount')), total: toNum(g('Total')) });
         });
       }
