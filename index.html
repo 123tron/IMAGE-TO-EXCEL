@@ -1290,20 +1290,19 @@
   }
   // "Transport Charges 120.00" printed under the items (not as an item line): add it as a line,
   // so the item lines add up to the bill's Taxable / Total (only when the numbers really match)
-  function addCharges(it) {
-    const f = it.fields || {}, xs = it.items, n = (v) => (typeof v === 'number' ? v : toNum(v)) || 0;
-    const billTx = n(f['Taxable Amount']); if (!billTx) return;
-    const sumTx = xs.reduce((t, x) => t + n(x.taxable), 0), gap = Math.round((billTx - sumTx) * 100) / 100;
-    if (gap <= 0) return;
-    const re = /\b((?:transport(?:ation)?|freight|courier|packing|forwarding|handling|delivery|shipping|postage)(?:\s*(?:&|and)\s*\w+)?\s*charges?)\s*:?\s*(?:rs\.?|₹|inr)?\s*([\d,]+\.\d{1,2})\b/ig;
+  function addCharges(it) { // every charge printed on the bill ("Freight Charges 100.00", "Packing & Forwarding 50.00") becomes its own line, amount as printed
+    const xs = it.items, n = (v) => (typeof v === 'number' ? v : toNum(v)) || 0;
+    const re = /\b((?:transport(?:ation)?|freight|courier|packing|forwarding|handling|delivery|shipping|postage|p\s*&\s*f|loading|insurance)(?:\s*(?:&|and)\s*\w+)?(?:\s*charges?)?)\b[^\n\d]{0,25}?(?:rs\.?|₹|inr)?\s*([\d,]+\.\d{2})\b/ig;
     let m; const text = String(it.text || '');
     while ((m = re.exec(text))) {
-      const amt = toNum(m[2]);
-      if (!amt || Math.abs(amt - gap) > 1 || xs.some((x) => /charge/i.test(x.item) && Math.abs(n(x.taxable) - amt) < 1)) continue;
-      const tax = Math.round(n(f['Tax Amount']) * amt / billTx * 100) / 100; // same GST % as the rest of the bill
-      const name = m[1].replace(/\s+/g, ' ').replace(/^./, (c) => c.toUpperCase());
-      xs.push({ sno: String(xs.length + 1), item: name, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax: null, total: amt, tot0: 1 }); void tax; // the charge as printed
-      return;
+      const amt = toNum(m[2]), name = m[1].replace(/\s+/g, ' ').trim();
+      if (!amt || (!/charge/i.test(name) && !/^(freight|packing|forwarding|p\s*&\s*f|postage|insurance|courier|transport)/i.test(name))) continue;
+      if (/^(courier|transport)$/i.test(name) && !/charge/i.test(text.slice(m.index, m.index + 40))) continue; // "Dispatched through Courier"
+      if (/^\s*value\b/i.test(text.slice(m.index + m[1].length, m.index + m[1].length + 10))) continue; // DigiKey "Freight value 1200.80": a customs value, not charged
+      const kw = name.toLowerCase().match(/[a-z]{4,}/)[0];
+      if (xs.some((x) => x.taxable != null && (Math.abs(n(x.taxable) - amt) < 0.01 || x.item.toLowerCase().includes(kw)) && /charge|freight|shipping|courier|transport|packing|forwarding|postage|delivery|handling|insurance|loading/i.test(x.item))) continue; // already a line
+      const label = (name + (/charge/i.test(name) ? '' : ' Charges')).replace(/^./, (c) => c.toUpperCase());
+      xs.push({ sno: String(xs.length + 1), item: label, part: '', hsn: '', qty: null, rate: null, taxable: amt, tax: null, total: amt, tot0: 1 }); // the charge as printed
     }
   }
   // ---------- manual entry: type a bill by hand, in the same columns as the Items table; saved like a converted bill (same duplicate check, table, Excel, server) ----------
