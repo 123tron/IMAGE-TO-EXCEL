@@ -1621,9 +1621,9 @@
     const its = b.items || [], add = (k) => { const v = its.map((x) => num(x[k])).filter((x) => x != null); return v.length === its.length && v.length ? v.reduce((a, x) => a + x, 0) : null; };
     const near = (a, z) => Math.abs(a - z) <= Math.max(1.5, z * 0.005); // round off
     const tx = num(f['Taxable Amount']), stx = add('taxable');
-    if (tx != null && stx != null && !near(stx, tx)) w['Taxable Amount'] = 'The item lines add up to ' + money(stx) + ' but the bill says ' + money(tx) + '. An item line may be missing or wrong.';
+    if (tx != null && stx != null && !near(stx, tx) && !f['_typed Taxable Amount']) w['Taxable Amount'] = 'The item lines add up to ' + money(stx) + ' but the bill says ' + money(tx) + '. An item line may be missing or wrong.';
     const tot = num(f['Total Amount']), stot = its.every((x) => num(x.tax) != null) ? add('total') : null; // line Totals without tax can't be checked against the bill total
-    if (tot != null && stot != null && !near(stot, tot)) w['Total Amount'] = 'The item lines add up to ' + money(stot) + ' but the bill total is ' + money(tot) + '. A charge (freight, shipping) or an item line may be missing. Please check.';
+    if (tot != null && stot != null && !near(stot, tot) && !f['_typed Total Amount']) w['Total Amount'] = 'The item lines add up to ' + money(stot) + ' but the bill total is ' + money(tot) + '. A charge (freight, shipping) or an item line may be missing. Please check.';
     if (!its.length) w['Total Amount'] = w['Total Amount'] || 'No item lines were read from this bill. Please check.';
     return w;
   }
@@ -1747,7 +1747,7 @@
           else if (c.bill) { if (r.first) edit(td, v, (t) => c.bill.set(r.b, t)); }
           else edit(td, v, (t) => { r.x.sno = t; }); // Serial No
         } else {
-          if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; }); // fix the bill's Taxable / Tax / Total here
+          if (r.b && c.fk) edit(td, v, (t) => { r.b.fields[c.fk] = t; r.b.fields['_typed ' + c.fk] = 1; }); // fix the bill's Taxable / Tax / Total here (typed by you: no yellow check on it)
           else if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) { edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); td.classList.add('rtot'); }
         }
         td.textContent = v;
