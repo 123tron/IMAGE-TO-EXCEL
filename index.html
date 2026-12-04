@@ -217,6 +217,37 @@
     .addside { width:100%; flex-direction:row; }
     .filterbar { grid-template-columns:1fr 1fr; }
   }
+
+  /* ===== more polish: same navy style carried through the page ===== */
+  body { background:
+      radial-gradient(700px 260px at 85% -40px,rgba(90,140,210,.35),transparent 70%),
+      radial-gradient(500px 200px at 10% 0,rgba(255,255,255,.08),transparent 70%),
+      linear-gradient(180deg,var(--band) 0,var(--band2) 150px,transparent 150px),
+      radial-gradient(#d9e0ea 1px,transparent 1.2px) 0 0/22px 22px,
+      var(--bg); }
+  main { position:relative; }
+  .card { border-radius:14px; }
+  .card.addcard, .card.downloads, .card.result, #manual { border-top:3px solid var(--band2); }
+  .secicon { background:linear-gradient(135deg,var(--band),#3d6491); color:#fff; box-shadow:0 4px 10px rgba(27,51,84,.25); }
+  .result > h3, #manual > h3 { justify-content:flex-start; }
+  .result > h3::before, #manual > h3::before { content:'\2630'; flex:none; width:34px; height:34px; border-radius:9px; display:grid; place-items:center; background:linear-gradient(135deg,var(--band),#3d6491); color:#fff; font-size:16px; box-shadow:0 4px 10px rgba(27,51,84,.25); }
+  #manual > h3::before { content:'\270E'; }
+  .result > h3 span { margin-left:auto; }
+  #manual > h3 { display:flex; align-items:center; gap:10px; padding-bottom:12px; border-bottom:1px solid var(--line2); }
+  button.primary { background:linear-gradient(180deg,#2b4c77,var(--band)); }
+  button.primary:hover:not(:disabled) { background:linear-gradient(180deg,#335a8c,#203d63); }
+  #drop { background:linear-gradient(180deg,#f8fafd,#f1f5fa); border-color:#b8c5d8; }
+  #drop > div:first-child { width:48px; height:48px; margin:0 auto 10px !important; border-radius:50%; display:grid; place-items:center; background:#e3eaf4; }
+  .filterbar { background:linear-gradient(180deg,#f6f8fb,#eef2f7); border-color:#e1e7ef; }
+  .tablewrap { box-shadow:inset 0 0 0 1px rgba(255,255,255,.6); }
+  th { background:linear-gradient(180deg,#24456f,var(--band)); color:#fff; border-bottom:none; border-right-color:rgba(255,255,255,.12); }
+  th .sortbtn { background:rgba(255,255,255,.15); color:#fff; border-color:rgba(255,255,255,.35); }
+  table tr:last-child.total td { background:var(--band); color:#fff; border-color:var(--band); font-size:14px; }
+  table tr:last-child.total:hover td { background:var(--band); }
+  tr > td[colspan] { background:linear-gradient(180deg,#f3f6fa,#fff) !important; }
+  .mitems th { background:linear-gradient(180deg,#24456f,var(--band)); }
+  footer { background:linear-gradient(90deg,var(--band),var(--band2)); color:rgba(255,255,255,.7); border-top:none; }
+  .authwrap { border-top:4px solid var(--band2); }
 </style>
 </head>
 <body>
