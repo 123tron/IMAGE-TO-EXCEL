@@ -123,6 +123,8 @@
   td { padding:7px 10px; border-bottom:1px solid var(--line2); border-right:1px solid var(--line2); white-space:nowrap; min-width:30px; color:var(--text); }
   td.rtot { text-align:right; }
   table tr td.warn, table tr.total td.warn { background:var(--warn-bg); box-shadow:inset 0 0 0 2px var(--warn-line); }
+  tr.addline td { background:#fbfbfc; color:var(--muted, #888); }
+  tr.addline td.ph:empty::before { content:'+ type a missed line here (e.g. Freight Charges)'; color:#9aa0a6; font-style:italic; }
   td.warn::after { content:' \26A0'; color:var(--warn-ink); font-size:12px; }
   .warnnote { position:sticky; left:0; margin:0 0 10px; padding:8px 12px; border-radius:8px; background:var(--warn-bg); border:1px solid var(--warn-line); color:var(--warn-ink); font-size:13px; }
   th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
@@ -847,7 +849,7 @@
     }).filter((x) => ((/[A-Za-z]{3,}/.test(x.item) && (x.item.match(/[A-Za-z]/g) || []).length >= 5) ||
         /(?=[A-Za-z0-9\-]*\d)(?=[A-Za-z0-9\-]*[A-Za-z])[A-Za-z0-9\-]{5,}/.test(x.part) || /^\d{4,8}$/.test(x.hsn)) && (x.qty != null || x.rate != null || (x.taxable != null && (/^\d{4,8}$/.test(x.hsn) || /^\d{8,}$/.test(x.part))))
       || (x.taxable != null && /\bcharges?\b/i.test(x.item)) || (x.amt && x.taxable != null && /[A-Za-z]{3,}/.test(x.item)) // "Transport Charges 120.00" added under the items: keep it when the page loads again
-      || (x.man && x.item.trim())); // typed in Manual entry: always kept
+      || (x.man && (x.item.trim() || x.taxable != null || x.total != null))); // typed by hand: always kept
   }
   // OCR often glues HSN and rate together ("85446037.88" = HSN 854460 + rate 37.88) or splits the HSN ("85461 000")
   function fixHsn(r) {
@@ -1630,7 +1632,7 @@
   const markWarn = (td, tip) => { if (!tip) return; td.classList.add('warn'); td.title = tip; };
   const sumOf = (list, k) => { const v = list.filter((r) => r.x[k] != null && r.x[k] !== ''); return v.length ? v.reduce((a, r) => a + Number(r.x[k]), 0) : null; };
   // keep: which lines to show (search); cmp: order of the lines and bills (sort by rate). The Invoice Total is always the whole bill's.
-  function billRows(bills, keep, cmp) {
+  function billRows(bills, keep, cmp, page) { // page: also a blank line under each bill to type a missed line (not in the Excel)
     const rows = [], groups = [];
     bills.forEach((b) => {
       const its = (b.items || []).map((x, i) => ({ kind: 'row', b, x, i: i + 1 }));
@@ -1645,6 +1647,7 @@
       if (rows.length) rows.push({ kind: 'gap' });
       show.forEach((r, k) => { r.first = k === 0; }); // Invoice No, Date, Seller, Courier only on the bill's first line
       rows.push(...show);
+      if (page && !keep && its.length) rows.push({ kind: 'row', b, x: { sno: String(its.length + 1), item: '', part: '', hsn: '', qty: null, rate: null, taxable: null, tax: null, total: null, man: 1 }, i: its.length + 1, empty: true, extra: true }); // a blank line to type a missed line (e.g. Freight Charges 100)
       const fv = (k) => (b.fields[k] && MONEY.test(b.fields[k]) ? toNum(b.fields[k]) : null);
       const tot = { taxable: fv('Taxable Amount'), tax: fv('Tax Amount'), total: fv('Total Amount'), qty: sumOf(its, 'qty') }; // the bill's own printed totals, nothing added up
       rows.push({ kind: 'total', b, label: 'Invoice Total', v: tot });
@@ -1677,7 +1680,7 @@
     const dated = inDates(saved);
     const bills = itemView.only && !search ? dated.filter((b) => itemView.only.has(b.id)) : dated;
     let rows = [];
-    if (!search) rows = withGrand(billRows(bills)); // bill by bill: its item lines, then its Invoice Total; Grand Total at the end
+    if (!search) rows = withGrand(billRows(bills, null, null, true)); // bill by bill: its item lines, then its Invoice Total; Grand Total at the end
     else { // search / sort: the matching lines of each bill, then that bill's own Invoice Total (no total across bills)
       const keep = (x) => (!fd || norm(x.item).includes(fd)) && (!fp || norm(x.part).includes(fp) || norm(x.item).includes(fp));
       const cmp = itemView.sort ? (a, c) => {
@@ -1727,6 +1730,7 @@
       const tr = t2.insertRow();
       if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = nCols; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
       if (r.kind === 'total') tr.className = 'total';
+      if (r.extra) { tr.classList.add('addline'); tr.title = 'Type here to add a line the bill has (e.g. Freight Charges 100), then Save'; }
       if (sel) {
         const td = tr.insertCell(); td.className = 'pick';
         if (r.b && !boxed.has(r.b.id)) { // one tick box per bill, on its first line
@@ -1740,6 +1744,7 @@
       VIEW_COLS.forEach((c) => {
         const td = tr.insertCell();
         if (c.wide) td.className = 'wrapcell';
+        if (r.extra && c.k === 'item') td.classList.add('ph');
         if (NUMH.has(c.h)) td.classList.add('num');
         const v = cellText(r, c);
         if (r.kind === 'row') {
@@ -1754,7 +1759,7 @@
         if (r.b) { // self-check marks
           const wb = warns.get(r.b) || warns.set(r.b, billWarn(r.b)).get(r.b);
           if (r.kind === 'row' && r.first && c.bill) markWarn(td, wb[c.h]);
-          else if (r.empty && c.k === 'item') markWarn(td, 'No item lines were read from this bill. Type them here, or delete the bill.');
+          else if (r.empty && !r.extra && c.k === 'item') markWarn(td, 'No item lines were read from this bill. Type them here, or delete the bill.');
           else if (r.kind === 'total' && c.fk) markWarn(td, wb[c.fk]);
           else if (r.kind === 'total' && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) markWarn(td, wb['Total Amount']);
         }
