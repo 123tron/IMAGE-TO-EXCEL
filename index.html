@@ -1002,7 +1002,7 @@
   const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const withIds = (list) => { let added = false; list.forEach((b) => { if (!b.id) { b.id = rid(); added = true; } }); return added; };
   withIds(saved);
-  const slim = (list) => list.map((b) => ({ id: b.id, name: b.name, size: b.size, fields: b.fields, items: b.items || [] }));
+  const slim = (list) => list.map((b) => ({ id: b.id, name: b.name, size: b.size, fields: b.fields, items: b.items || [], imp: b.imp }));
   let rev = 0, online = false, pushTimer = null, pushing = false, pushAgain = false;
   let base = new Set(); // ids that were on the server at the last sync (to tell "deleted here" from "added elsewhere")
   function setSync(t, bad) { const el = $('syncInfo'); el.textContent = t; el.classList.toggle('bad', !!bad); }
@@ -1179,7 +1179,7 @@
         for (const j of parts.values()) {
           const b = JSON.parse(j), it = { name: b.name, file: { size: b.size }, fields: b.fields || {}, items: b.items || [] };
           if (findDuplicate(it)) { dup++; continue; }
-          saved.push({ id: rid(), name: b.name, size: b.size, fields: it.fields, items: it.items }); n++;
+          saved.push({ id: rid(), name: b.name, size: b.size, fields: it.fields, items: it.items, imp: 1 }); n++;
         }
         itemView.only = null; persist(true); refreshSavedInfo(); renderResults();
         $('progress').classList.remove('err');
@@ -1237,7 +1237,7 @@
             taxable: toNum(g('Taxable Amount') !== '' ? g('Taxable Amount') : g('Amount')), tax: toNum(g('Tax Amount')), total: toNum(g('Total')) });
         });
       }
-      added.forEach((b) => { b.items = cleanItems(b.items); });
+      added.forEach((b) => { b.items = cleanItems(b.items); b.imp = 1; });
       persist(true); renderResults();
       $('progress').textContent = '';
     } catch (err) { alert('Could not read that Excel file: ' + err.message); }
@@ -1612,6 +1612,8 @@
   // A cell that fails gets a yellow mark and a "please check" tip, so a wrong read is seen before it is trusted.
   const SENTENCE = /\b(the|is|are|was|will|shall|any|our|your|we|you|liability|payment|terms|conditions|subject|jurisdiction|goods|received|interest|claims?)\b/i;
   function billWarn(b) {
+    // a bill from an Excel Import (or typed by hand) is taken as already checked: no yellow marks. Only bills read from a photo or PDF are checked
+    if (b.imp || ((b.items || []).length && b.items.every((x) => x.man))) return {};
     const f = b.fields || {}, w = {}, num = (v) => (v == null || v === '' ? null : toNum(v));
     const inv = String(f['Invoice No'] || f['Order No'] || '').trim();
     if (!inv) w['Invoice No'] = 'Invoice No was not found. Please check and type it.';
