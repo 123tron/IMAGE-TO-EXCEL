@@ -218,6 +218,9 @@
     .filterbar { grid-template-columns:1fr 1fr; }
   }
 
+  .addbtn { padding:3px 10px; border:1px solid var(--accent); border-radius:999px; background:#fff; color:var(--accent); font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer; }
+  .addbtn:hover { background:var(--accent); color:#fff; }
+  td.flash { box-shadow:inset 0 0 0 2px var(--accent) !important; background:var(--accent-soft) !important; }
   /* ===== more polish: same navy style carried through the page ===== */
   body { background:
       radial-gradient(700px 260px at 85% -40px,rgba(90,140,210,.35),transparent 70%),
@@ -1655,6 +1658,8 @@
     if (!m || m > 12 || !d || d > 31) return '';
     return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
   }
+  // bills in Invoice Date order (oldest first); a bill whose date can't be read goes last, in the order it came
+  const byDate = (list) => list.map((b, i) => [billDate(b) || '9999', i, b]).sort((a, z) => (a[0] < z[0] ? -1 : a[0] > z[0] ? 1 : a[1] - z[1])).map((x) => x[2]);
   // bills inside the From / To dates (no dates chosen = every bill)
   const inRange = (d, a, z) => (!a && !z) || (d && (!a || d >= a) && (!z || d <= z));
   const sellerHit = (b) => { const q = String(itemView.seller || '').toLowerCase().replace(/[^a-z0-9]/g, ''); return !q || String(b.fields['Seller'] || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(q); };
@@ -1766,7 +1771,7 @@
     const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const fd = norm(itemView.desc), fp = norm(itemView.part);
     const search = !!(fd || fp || itemView.sort);
-    const dated = inDates(saved);
+    const dated = byDate(inDates(saved));
     const bills = itemView.only && !search ? dated.filter((b) => itemView.only.has(b.id)) : dated;
     let rows = [];
     if (!search) rows = withGrand(billRows(bills, null, null, true)); // bill by bill: its item lines, then its Invoice Total; Grand Total at the end
@@ -1815,6 +1820,7 @@
       td.oninput = () => markUnsaved();
       td.onblur = () => { const t = td.textContent.trim(); if (t === String(v)) return; save(t); persist(); renderResults(); markUnsaved(); };
     };
+    const addCell = new Map(); // bill -> its blank line's Item Description cell
     rows.forEach((r) => {
       const tr = t2.insertRow();
       if (r.kind === 'gap') { const td = tr.insertCell(); td.colSpan = nCols; td.style.border = 'none'; td.innerHTML = '&nbsp;'; return; }
@@ -1845,6 +1851,13 @@
           else if (r.b && VIEW_COLS.indexOf(c) === VIEW_COLS.length - 1) { edit(td, v, (t) => { r.b.fields['Total Amount'] = t; }); td.classList.add('rtot'); }
         }
         td.textContent = v;
+        if (r.extra && c.k === 'item') addCell.set(r.b, td);
+        if (r.kind === 'total' && r.b && c.h === 'Serial No' && addCell.has(r.b)) { // "+ Add item": go to the blank line under this bill
+          const btn = document.createElement('button'); btn.className = 'addbtn'; btn.type = 'button'; btn.textContent = '+ Add item'; btn.title = 'Add an item the app missed: type it in the blank line above, then Save';
+          const target = addCell.get(r.b);
+          btn.onclick = () => { target.scrollIntoView({ block: 'center' }); target.focus(); target.classList.add('flash'); setTimeout(() => target.classList.remove('flash'), 1200); };
+          td.appendChild(btn);
+        }
         if (r.b) { // self-check marks
           const wb = warns.get(r.b) || warns.set(r.b, billWarn(r.b)).get(r.b);
           if (r.kind === 'row' && r.first && c.bill) markWarn(td, wb[c.h]);
@@ -1937,7 +1950,7 @@
     return out;
   }
   function addSheets(wb, list) {
-    const ir = withGrand(billRows(list)); // same columns as the page: each bill's lines, then its Invoice Total, then the Grand Total
+    const ir = withGrand(billRows(byDate(list))); // same columns as the page: each bill's lines, then its Invoice Total, then the Grand Total
     if (ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)].concat(ir.map((r) => VIEW_COLS.map((c) => cellText(r, c))))), 'Items'); // first sheet
     if (!ir.length) XLSX.utils.book_append_sheet(wb, sheetFrom([VIEW_COLS.map((c) => c.h)]), 'Items'); // a bill with no item lines: empty sheet with the headings
     // hidden "Data" sheet: every bill exactly as saved (all fields + items), so Import Joined Excel brings it back the same
