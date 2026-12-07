@@ -224,6 +224,8 @@
   textarea.mbox.sno { width:54px; }
   textarea.mbox.wide { width:260px; }
   tr.mline td { vertical-align:top; }
+  tr.mship td { background:#f6f8fb; color:var(--muted); font-size:12px; font-weight:600; }
+  tr.mship input { height:32px; }
   .addbtn { padding:3px 10px; border:1px solid var(--accent); border-radius:999px; background:#fff; color:var(--accent); font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer; }
   .addbtn:hover { background:var(--accent); color:#fff; }
   td.flash { box-shadow:inset 0 0 0 2px var(--accent) !important; background:var(--accent-soft) !important; }
@@ -1413,6 +1415,9 @@
     { h: 'HSN', k: 'hsn' }, { h: 'Invoice No', b: 'inv' }, { h: 'Invoice Date', b: 'date' }, { h: 'Seller', b: 'seller' }, { h: 'Courier Date', b: 'cdate' }, { h: 'Courier Name', b: 'cname' },
   ];
   let mRows = [];
+  const MS = { label: mIn(), taxable: mIn(), tax: mIn(), total: mIn() }; // the shipping / freight charge line
+  MS.label.placeholder = 'Shipping Charges'; MS.label.className = 'wide'; ['taxable', 'tax', 'total'].forEach((k) => { MS[k].className = 'num'; MS[k].inputMode = 'decimal'; MS[k].oninput = () => mCalc(); });
+  const mShip = () => { const v = (k) => toNum(MS[k].value); return { item: MS.label.value.trim() || 'Shipping Charges', taxable: v('taxable'), tax: v('tax'), total: v('total') }; };
   // the only formula: Taxable = Qty x Rate (a Taxable typed by hand is kept); Tax and Total are typed as on the bill
   function mFill(x) {
     const q = toNum(x.qty), r = toNum(x.rate);
@@ -1428,6 +1433,8 @@
   function mSize() { // every box as tall as the longest one, so line N sits level in every column
     const n = Math.max(2, ...Object.values(mBox).map((t) => t.value.split('\n').length + 1));
     Object.values(mBox).forEach((t) => { t.rows = n; });
+    const used = Math.max(1, ...Object.values(mBox).filter((t) => t.dataset.k !== 'sno').map((t) => t.value.replace(/\n+$/, '').split('\n').length));
+    if (mBox.sno) mBox.sno.placeholder = Array.from({ length: used }, (_, i) => i + 1).join('\n'); // 1, 2, 3 ... one per item line
   }
   function mDraw() {
     const t = $('mItems'); t.innerHTML = '';
@@ -1453,20 +1460,26 @@
       ta.onblur = () => acHide();
       td.appendChild(ta);
     });
+    const sh = t.insertRow(); sh.className = 'mship'; sh.title = 'Shipping / freight / courier charge printed on the bill (leave empty if none)';
+    MCOLS.forEach((c) => { const td = sh.insertCell(); if (c.k === 'sno') td.textContent = '+'; else if (c.k === 'item') td.appendChild(MS.label); else if (MS[c.k] && c.k !== 'label') td.appendChild(MS[c.k]); else if (c.k === 'part') td.textContent = 'Shipping'; });
     const tot = t.insertRow(); tot.className = 'total';
     MCOLS.forEach((c, ci) => { const td = tot.insertCell(); td.dataset.k = c.k || ''; if (c.cls === 'num') td.className = 'num'; if (c.k === 'item') td.textContent = 'Invoice Total'; if (ci === MCOLS.length - 1) td.textContent = 'Invoice Total'; });
     mSize(); mCalc();
   }
+  let mTot = {};
   function mCalc() {
     const t = $('mItems'); let q = 0, tx = 0, tax = 0, tot = 0;
     mRows.forEach((x) => { q += toNum(x.qty) || 0; tx += toNum(x.taxable) || 0; tax += toNum(x.tax) || 0; tot += toNum(x.total) || 0; });
+    const s = mShip(); tx += s.taxable || 0; tax += s.tax || 0; tot += s.total || 0;
+    if (!tot && (tx || tax)) tot = tx + tax; // no Total typed: the bill total is Taxable + Tax
+    mTot = { qty: r2(q), taxable: r2(tx), tax: r2(tax), total: r2(tot) };
     const cs = t.rows[t.rows.length - 1].cells, put = (k, v) => { const c = [...cs].find((d) => d.dataset.k === k); if (c) c.textContent = v; };
     put('qty', fmt(r2(q))); put('taxable', money(r2(tx))); put('tax', money(r2(tax))); put('total', money(r2(tot)));
   }
   function mOpen(on) {
     $('manual').hidden = !on;
     if (!on) return;
-    Object.values(MB).forEach((e) => { e.value = ''; });
+    Object.values(MB).forEach((e) => { e.value = ''; }); Object.values(MS).forEach((e) => { e.value = ''; });
     $('mMsg').textContent = ''; $('mMsg').className = 'hint';
     Object.values(mBox).forEach((e) => { e.value = ''; }); mRows = [{}]; mDraw();
     $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1530,9 +1543,11 @@
     const num = (v) => toNum(v);
     const items = lines.map((x, i) => ({ sno: String(x.sno || i + 1).trim(), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(),
       qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total), man: 1 }));
-    const add = (k) => r2(items.reduce((a, x) => a + (x[k] || 0), 0));
+    const sh = mShip();
+    if (sh.taxable != null || sh.total != null) items.push({ sno: String(items.length + 1), item: sh.item, part: '', hsn: '', qty: null, rate: null, taxable: sh.taxable, tax: sh.tax, total: sh.total, man: 1 });
+    mCalc();
     const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date),
-      'Taxable Amount': String(add('taxable')), 'Tax Amount': String(add('tax')), 'Total Amount': String(add('total')),
+      'Taxable Amount': String(mTot.taxable), 'Tax Amount': String(mTot.tax), 'Total Amount': String(mTot.total),
       'Courier Date': dmy(MB.cdate.value), 'Courier Name': MB.cname.value.trim() };
     const it = { name: 'Manual entry: ' + inv, file: { size: -1 }, fields, items };
     const dup = findDuplicate(it);
