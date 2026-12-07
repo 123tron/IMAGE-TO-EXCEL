@@ -227,6 +227,7 @@
   tr.mship td { background:#f6f8fb; color:var(--muted); font-size:12px; font-weight:600; }
   tr.mship input { height:32px; }
   .addbtn { padding:3px 10px; border:1px solid var(--accent); border-radius:999px; background:#fff; color:var(--accent); font-size:12px; font-weight:600; white-space:nowrap; cursor:pointer; }
+  .addbtn + .addbtn { margin-left:6px; }
   .addbtn:hover { background:var(--accent); color:#fff; }
   td.flash { box-shadow:inset 0 0 0 2px var(--accent) !important; background:var(--accent-soft) !important; }
   /* ===== more polish: same navy style carried through the page ===== */
@@ -294,7 +295,7 @@
   </section>
 
   <div class="card" id="manual" hidden>
-    <h3>Manual entry</h3>
+    <h3 id="mTitle">Manual entry</h3>
     <div class="tablewrap"><table class="mitems" id="mItems"></table></div>
     <div class="bar" style="margin-top:10px"><button class="small" id="mAddRow">+ Add item line</button></div>
     <div class="savebar">
@@ -1476,12 +1477,24 @@
     const cs = t.rows[t.rows.length - 1].cells, put = (k, v) => { const c = [...cs].find((d) => d.dataset.k === k); if (c) c.textContent = v; };
     put('qty', fmt(r2(q))); put('taxable', money(r2(tx))); put('tax', money(r2(tax))); put('total', money(r2(tot)));
   }
-  function mOpen(on) {
+  let mEdit = null; // the saved bill being edited (null = a new bill)
+  function mOpen(on, bill) {
     $('manual').hidden = !on;
+    mEdit = on && bill ? bill : null;
+    $('mTitle').textContent = mEdit ? 'Edit bill: ' + (mEdit.fields['Invoice No'] || mEdit.name) : 'Manual entry';
+    $('mSave').innerHTML = mEdit ? '&#128190; Save changes' : '&#128190; Save bill';
     if (!on) return;
     Object.values(MB).forEach((e) => { e.value = ''; }); Object.values(MS).forEach((e) => { e.value = ''; });
     $('mMsg').textContent = ''; $('mMsg').className = 'hint';
     Object.values(mBox).forEach((e) => { e.value = ''; }); mRows = [{}]; mDraw();
+    if (mEdit) { // the bill's details and its item lines, one line per item in every box
+      const f = mEdit.fields || {};
+      MB.inv.value = f['Invoice No'] || f['Order No'] || ''; MB.seller.value = f['Seller'] || ''; MB.cname.value = f['Courier Name'] || '';
+      MB.date.value = billDate(mEdit) || ''; MB.cdate.value = billDate(mEdit, true) || '';
+      const its = mEdit.items || [];
+      MCOLS.filter((c) => c.k).forEach((c) => { mBox[c.k].value = its.map((x, i) => (c.k === 'sno' ? String(x.sno || i + 1) : x[c.k] == null ? '' : String(x[c.k]).replace(/\n/g, ' '))).join('\n') + '\n'; });
+      mParse(); mSize(); mCalc();
+    }
     $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
     mBox.part.focus();
   }
@@ -1523,7 +1536,7 @@
   MB.seller.oninput = () => acShow(MB.seller, 'seller', (v) => { MB.seller.value = v; });
   MB.seller.onkeydown = acKey; MB.seller.onblur = acHide;
   const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : ''); // 2026-12-03 -> 03-12-2026 (same as the bills)
-  $('manualBtn').onclick = () => mOpen($('manual').hidden);
+  $('manualBtn').onclick = () => mOpen($('manual').hidden || !!mEdit);
   $('mCancel').onclick = () => mOpen(false);
   $('mAddRow').onclick = () => { // next item: a new line at the end of every box, cursor in Part No
     const n = Math.max(...Object.values(mBox).map((t) => t.value.replace(/\n+$/, '').split('\n').length));
@@ -1539,7 +1552,7 @@
     if (!lines.length) return msg('Please type at least one item (Item Description).', true);
     const half = mRows.find((x) => !String(x.item || '').trim() && Object.keys(x).some((k) => k !== 'sno')); // a line with numbers but no Item Description
     if (half) return msg('Line ' + (mRows.indexOf(half) + 1) + ' has values but no Item Description. Type it on the same line, or remove that line.', true);
-    if (lines.some((x) => toNum(x.taxable) == null)) return msg('Every item line needs Quantity and Rate (or a Taxable Amount).', true);
+    if (!mEdit && lines.some((x) => toNum(x.taxable) == null)) return msg('Every item line needs Quantity and Rate (or a Taxable Amount).', true);
     const num = (v) => toNum(v);
     const items = lines.map((x, i) => ({ sno: String(x.sno || i + 1).trim(), item: String(x.item).trim(), part: String(x.part || '').trim(), hsn: String(x.hsn || '').trim(),
       qty: num(x.qty), rate: num(x.rate), taxable: num(x.taxable), tax: num(x.tax), total: num(x.total), man: 1 }));
@@ -1549,6 +1562,16 @@
     const fields = { 'Seller': seller, 'Invoice No': inv, 'Invoice Date': dmy(date),
       'Taxable Amount': String(mTot.taxable), 'Tax Amount': String(mTot.tax), 'Total Amount': String(mTot.total),
       'Courier Date': dmy(MB.cdate.value), 'Courier Name': MB.cname.value.trim() };
+    if (mEdit) { // editing a saved bill: same bill, new lines; the bill's printed Taxable / Tax / Total stay as they were (typed in only when it had none)
+      const b = mEdit, keep = (k) => (String(b.fields[k] || '').trim() ? b.fields[k] : fields[k]);
+      const others = saved.filter((x) => x !== b);
+      if (invKey(fields).length >= 3 && others.some((x) => sameBill(x.fields, fields))) return msg('Another saved bill already has Invoice No ' + inv + ' from this seller. Not saved.', true);
+      b.fields = Object.assign({}, b.fields, fields, { 'Taxable Amount': keep('Taxable Amount'), 'Tax Amount': keep('Tax Amount'), 'Total Amount': keep('Total Amount') });
+      b.items = items;
+      persist(true); refreshSavedInfo(); mOpen(false); renderResults();
+      const tr = document.querySelector('#results tr[data-bill="' + b.id + '"]'); if (tr) setTimeout(() => tr.scrollIntoView({ block: 'center' }), 300);
+      return;
+    }
     const it = { name: 'Manual entry: ' + inv, file: { size: -1 }, fields, items };
     const dup = findDuplicate(it);
     if (dup) return msg('Duplicate bill, not saved: ' + dup + '.', true);
@@ -1890,6 +1913,10 @@
         }
         td.textContent = v;
         if (r.extra && c.k === 'item') addCell.set(r.b, td);
+        if (r.kind === 'total' && r.b && c.h === 'Serial No') { // "Edit bill": open the bill in the manual entry boxes (add missed items, shipping, fix lines)
+          const eb = document.createElement('button'); eb.className = 'addbtn'; eb.type = 'button'; eb.textContent = '\u270E Edit bill'; eb.title = 'Open this bill to add missed items or fix its lines';
+          eb.onclick = () => mOpen(true, r.b); td.appendChild(eb);
+        }
         if (r.kind === 'total' && r.b && c.h === 'Serial No' && addCell.has(r.b)) { // "+ Add item": go to the blank line under this bill
           const btn = document.createElement('button'); btn.className = 'addbtn'; btn.type = 'button'; btn.textContent = '+ Add item'; btn.title = 'Add an item the app missed: type it in the blank line above, then Save';
           const target = addCell.get(r.b);
