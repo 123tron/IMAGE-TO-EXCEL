@@ -1658,8 +1658,8 @@
     if (!m || m > 12 || !d || d > 31) return '';
     return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
   }
-  // bills in Invoice Date order (oldest first); a bill whose date can't be read goes last, in the order it came
-  const byDate = (list) => list.map((b, i) => [billDate(b) || '9999', i, b]).sort((a, z) => (a[0] < z[0] ? -1 : a[0] > z[0] ? 1 : a[1] - z[1])).map((x) => x[2]);
+  // bills in Invoice Date order (newest first: Dec, Nov, Oct, Sep); a bill whose date can't be read goes last, in the order it came
+  const byDate = (list) => list.map((b, i) => [billDate(b) || '0000', i, b]).sort((a, z) => (a[0] > z[0] ? -1 : a[0] < z[0] ? 1 : a[1] - z[1])).map((x) => x[2]);
   // bills inside the From / To dates (no dates chosen = every bill)
   const inRange = (d, a, z) => (!a && !z) || (d && (!a || d >= a) && (!z || d <= z));
   const sellerHit = (b) => { const q = String(itemView.seller || '').toLowerCase().replace(/[^a-z0-9]/g, ''); return !q || String(b.fields['Seller'] || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(q); };
