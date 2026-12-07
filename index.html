@@ -1425,8 +1425,24 @@
         if (c.cls === 'num') inp.inputMode = 'decimal';
         if (c.k === 'sno' && !x.sno) inp.value = x.sno = String(i + 1);
         inp.dataset.k = c.k;
-        inp.oninput = () => { x[c.k] = inp.value; if (c.calc) x['own_' + c.k] = inp.value.trim() !== ''; mCalc(); if (c.k === 'part' || c.k === 'item') acShow(inp, c.k, (v) => { x[c.k] = inp.value = v; }); };
-        if (c.k === 'part' || c.k === 'item') { inp.onkeydown = acKey; inp.onblur = acHide; inp.autocomplete = 'off'; }
+        inp.oninput = () => {
+          x[c.k] = inp.value; if (c.calc) x['own_' + c.k] = inp.value.trim() !== '';
+          let at = inp;
+          if (i === mRows.length - 1 && c.k !== 'sno' && inp.value.trim()) { // typing on the last line: a new blank line appears right under it, for the next item
+            const pos = inp.selectionStart; mRows.push({}); mDraw();
+            at = $('mItems').rows[i + 1].querySelector('input[data-k=' + c.k + ']'); at.focus(); try { at.setSelectionRange(pos, pos); } catch (e) {}
+          }
+          mCalc(); if (c.k === 'part' || c.k === 'item') acShow(at, c.k, (v) => { x[c.k] = at.value = v; });
+        };
+        inp.onkeydown = (ev) => { // Enter: go to the next item line (Part No)
+          if ((c.k === 'part' || c.k === 'item') && !acBox.hidden && acOn >= 0) return acKey(ev);
+          if (c.k === 'part' || c.k === 'item') acKey(ev);
+          if (ev.key !== 'Enter') return;
+          ev.preventDefault(); acHide(true);
+          if (i === mRows.length - 1) { mRows.push({}); mDraw(); }
+          $('mItems').rows[i + 2].querySelector('input[data-k=part]').focus();
+        };
+        if (c.k === 'part' || c.k === 'item') { inp.onblur = acHide; inp.autocomplete = 'off'; }
         td.appendChild(inp);
       });
       const del = document.createElement('button'); del.className = 'xbtn'; del.textContent = '✕'; del.title = 'Remove this line';
@@ -1434,7 +1450,8 @@
       tr.insertCell().appendChild(del);
     });
     const tot = t.insertRow(); tot.className = 'total';
-    MCOLS.concat({}).forEach((c, ci) => { const td = tot.insertCell(); td.dataset.k = c.k || ''; if (c.cls === 'num') td.className = 'num'; if (c.k === 'item') td.textContent = 'Invoice Total'; if (ci === MCOLS.length - 2) td.textContent = 'Invoice Total'; });
+    MCOLS.concat({}).forEach((c, ci) => { const td = tot.insertCell(); td.dataset.k = c.k || ''; if (c.cls === 'num') td.className = 'num'; if (c.k === 'item') td.textContent = 'Invoice Total'; if (ci === MCOLS.length - 2) td.textContent = 'Invoice Total';
+      if (ci === 0) { const b = document.createElement('button'); b.type = 'button'; b.className = 'addbtn'; b.textContent = '+ Add item'; b.title = 'One more item line for this bill'; b.onclick = () => $('mAddRow').click(); td.appendChild(b); } });
     mCalc();
   }
   function mCalc() {
@@ -1497,7 +1514,11 @@
   const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : ''); // 2026-12-03 -> 03-12-2026 (same as the bills)
   $('manualBtn').onclick = () => mOpen($('manual').hidden);
   $('mCancel').onclick = () => mOpen(false);
-  $('mAddRow').onclick = () => { mRows.push({}); mDraw(); $('mItems').rows[mRows.length].querySelector('input[data-k=part]').focus(); };
+  $('mAddRow').onclick = () => { // a blank last line is reused; otherwise one more line
+    const last = mRows[mRows.length - 1];
+    if (!last || Object.keys(last).some((k) => k !== 'sno' && String(last[k] || '').trim())) { mRows.push({}); mDraw(); }
+    $('mItems').rows[mRows.length].querySelector('input[data-k=part]').focus();
+  };
   $('mSave').onclick = () => {
     const msg = (t, bad) => { $('mMsg').textContent = t; $('mMsg').className = 'hint ' + (bad ? 'bad' : 'ok'); };
     const seller = MB.seller.value.trim(), inv = MB.inv.value.trim(), date = MB.date.value;
@@ -1522,8 +1543,8 @@
     mOpen(false);
     $('progress').classList.remove('err'); $('progress').textContent = '';
     renderResults();
-    const w = document.querySelector('#results .tablewrap'); if (w) w.scrollTop = w.scrollHeight;
     $('results').scrollIntoView({ behavior: 'smooth' });
+    const tr = document.querySelector('#results tr[data-bill="' + id + '"]'); if (tr) setTimeout(() => tr.scrollIntoView({ block: 'center' }), 300);
   };
   $('convertBtn').onclick = async () => {
     if (busy || !items.length) return;
@@ -1834,8 +1855,9 @@
             t2.querySelectorAll('tr[data-bill="' + r.b.id + '"]').forEach((x) => x.classList.toggle('picked', cb.checked)); };
           td.appendChild(cb);
         }
-        if (r.b) { tr.dataset.bill = r.b.id; if (picked.has(r.b.id)) tr.classList.add('picked'); }
+        if (r.b && picked.has(r.b.id)) tr.classList.add('picked');
       }
+      if (r.b) tr.dataset.bill = r.b.id;
       VIEW_COLS.forEach((c) => {
         const td = tr.insertCell();
         if (c.wide) td.className = 'wrapcell';
